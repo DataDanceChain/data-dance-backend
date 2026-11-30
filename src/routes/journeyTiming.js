@@ -5,6 +5,8 @@ const { corsOrigins } = require('../constants/corsOrigins');
 
 const returnStages = new Set([
   'provider_return_navigation', 'provider_return_init_start', 'provider_return_init_ready',
+  'provider_return_sdk_start', 'provider_return_sdk_ready', 'provider_return_sdk_failed',
+  'provider_return_connector_ready', 'provider_return_connector_timeout', 'provider_return_connector_failed',
 ]);
 const stages = new Set([
   ...returnStages,
