@@ -65,3 +65,51 @@ test('accepts bounded failure phase and reason only as a complete pair on failed
   ] });
   assert.deepEqual(timingLog([legacyEvent]), { events: [legacyEvent] });
 });
+
+test('projects Web SDK and connector observations separately from the original monitor stream', async () => {
+  const { send, logged } = fixture();
+  const base = { flow: randomUUID(), at: Date.now(), platform: 'web', channel: 'web3auth_email' };
+  const returned = [
+    'provider_return_navigation', 'provider_return_init_start', 'provider_return_init_ready',
+    'provider_return_sdk_start', 'provider_return_sdk_ready', 'provider_return_sdk_failed',
+    'provider_return_connector_ready', 'provider_return_connector_timeout', 'provider_return_connector_failed',
+  ].map(stage => ({ ...base, stage }));
+  const legacy = { ...base, stage: 'provider_return' };
+  await send(JSON.stringify([legacy, ...returned])).expect(204);
+  assert.deepEqual(timingLog(logged[0]), { events: [legacy], providerReturns: returned });
+  await send(JSON.stringify(returned)).expect(204);
+  assert.deepEqual(timingLog(logged[1]), { event: 'wallet_provider_return_timing', providerReturns: returned });
+
+  const connector = returned.at(-1);
+  for (const invalid of [
+    { platform: 'ios' }, { platform: 'android' }, { stage: 'provider_return_sdk_other' },
+    { reason: 'connection', phase: 'return' }, { token: 'synthetic' }, { callback: 'https://example.test/' },
+  ]) await send(JSON.stringify([legacy, { ...connector, ...invalid }])).expect(400);
+  assert.equal(logged.length, 2);
+});
+
+test('accepts only the specified Web connector and visibility stages, without provider payloads', async () => {
+  const { send, logged } = fixture();
+  const base = { flow: randomUUID(), at: Date.now(), platform: 'web', channel: 'web3auth_email',
+    release: 'b72c1ff60a339c281009200aa2ec2f68a808dc31' };
+  const observations = [
+    'provider_return_auth_ready', 'provider_return_auth_connecting', 'provider_return_auth_connected',
+    'provider_return_auth_errored', 'provider_return_auth_restore_failed',
+    'provider_return_page_hidden', 'provider_return_page_visible',
+  ].map(stage => ({ ...base, stage }));
+  const previous = { ...base, stage: 'provider_return_connector_ready' };
+  const legacy = { flow: base.flow, at: base.at, platform: 'ios', stage: 'login_action' };
+  await send(JSON.stringify([legacy, previous])).expect(204);
+  await send(JSON.stringify([legacy, previous, ...observations])).expect(204);
+  assert.deepEqual(timingLog(logged[1]), { events: [legacy], providerReturns: [previous, ...observations] });
+
+  for (const change of [
+    { stage: 'provider_return_auth_other' }, { platform: 'ios' }, { platform: 'android' },
+    { reason: 'connection', phase: 'return' }, { email: 'synthetic@example.test' },
+    { access_token: 'synthetic' }, { walletAddress: 'synthetic' }, { callback: 'https://example.test/' },
+    { channel: 'synthetic@example.test' }, { visibility: 'synthetic@example.test' },
+  ]) {
+    await send(JSON.stringify([legacy, { ...observations[0], ...change }])).expect(400);
+  }
+  assert.equal(logged.length, 2);
+});

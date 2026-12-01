@@ -3,7 +3,16 @@
 const express = require('express');
 const { corsOrigins } = require('../constants/corsOrigins');
 
+const returnStages = new Set([
+  'provider_return_navigation', 'provider_return_init_start', 'provider_return_init_ready',
+  'provider_return_sdk_start', 'provider_return_sdk_ready', 'provider_return_sdk_failed',
+  'provider_return_connector_ready', 'provider_return_connector_timeout', 'provider_return_connector_failed',
+  'provider_return_auth_ready', 'provider_return_auth_connecting', 'provider_return_auth_connected',
+  'provider_return_auth_errored', 'provider_return_auth_restore_failed',
+  'provider_return_page_hidden', 'provider_return_page_visible',
+]);
 const stages = new Set([
+  ...returnStages,
   'login_start', 'login_action', 'provider_return', 'account_ready', 'wallet_ready', 'login_failed',
   'provider_start', 'otp_send_start', 'otp_send_done', 'otp_verify_start', 'otp_verify_done',
   'login_cancelled', 'login_timeout', 'login_backgrounded', 'login_redirect_done', 'login_incomplete',
@@ -32,6 +41,7 @@ function validEvent(event, now) {
     ((!Object.hasOwn(event, 'reason') && !Object.hasOwn(event, 'phase')) ||
       (failureStages.has(event.stage) && failureReasons.has(event.reason) && failurePhases.has(event.phase))) &&
     stages.has(event.stage) && platforms.has(event.platform) &&
+    (!returnStages.has(event.stage) || event.platform === 'web') &&
     Number.isSafeInteger(event.at) && event.at >= now - 20 * 60_000 && event.at <= now + 120_000;
 }
 
@@ -39,13 +49,18 @@ function validEvent(event, now) {
 // side records linked to the same anonymous terminal, outside the event array.
 function timingLog(events) {
   const loginFailures = [];
-  const timingEvents = events.map(event => {
+  const providerReturns = events.filter(event => returnStages.has(event.stage));
+  const timingEvents = events.filter(event => !returnStages.has(event.stage)).map(event => {
     if (!event.reason) return event;
     const { reason, phase, ...timing } = event;
     loginFailures.push({ flow: event.flow, stage: event.stage, at: event.at, phase, reason });
     return timing;
   });
-  return loginFailures.length ? { events: timingEvents, loginFailures } : { events };
+  if (!timingEvents.length) return { event: 'wallet_provider_return_timing', providerReturns };
+  const row = { events: timingEvents };
+  if (loginFailures.length) row.loginFailures = loginFailures;
+  if (providerReturns.length) row.providerReturns = providerReturns;
+  return row;
 }
 
 function journeyTiming(record, env = process.env) {
