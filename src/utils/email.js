@@ -1,4 +1,5 @@
 const nodemailer = require('nodemailer');
+const { randomBytes } = require('node:crypto');
 const { appPublicUrl } = require('../constants/lifeContext');
 
 // 检查必要的环境变量
@@ -97,19 +98,31 @@ const sendBulkPromotionEmails = async (recipients, promotionInfo) => {
  * @param {string} to
  * @param {string} code
  */
-const sendLoginCodeEmail = async (to, code) => {
+const sendLoginCodeEmail = async (to, code, { trackOtpReceipt = false } = {}) => {
   if (!loginTransport) {
     const error = new Error('Email is not configured');
     error.code = 'EMAIL_DISABLED';
     throw error;
   }
-  await loginTransport.sendMail({
+  // Only the OTP login path opts in. This independently random value grants no
+  // access and contains no recipient, account, client flow or code information.
+  const receipt = trackOtpReceipt ? randomBytes(16).toString('hex') : undefined;
+  const info = await loginTransport.sendMail({
+    ...(receipt ? { headers: { 'X-Mailgun-Variables': {
+      // Nodemailer would otherwise MIME-encode the JSON. This prepared value
+      // contains only a fixed key and generated hex, never untrusted text.
+      prepared: true,
+      value: JSON.stringify({ ddc_otp_receipt: receipt }),
+    } } } : {}),
     from: process.env.SMTP_FROM,
     to,
     subject: 'Your DataDance login code',
     text: `Your DataDance login code is ${code}.\n\nIt expires in 10 minutes. If you did not ask for this, you can ignore this email.\n`,
     html: `<p>Your DataDance login code is <strong>${code}</strong>.</p><p>It expires in 10 minutes. If you did not ask for this, you can ignore this email.</p>`,
   });
+  // The pooled SMTP promise has resolved after DATA acknowledgment. Its accepted
+  // list is checked but never recorded because it contains recipient addresses.
+  return receipt && info.accepted?.length === 1 ? receipt : undefined;
 };
 
 module.exports = {

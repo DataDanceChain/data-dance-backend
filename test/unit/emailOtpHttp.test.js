@@ -187,7 +187,10 @@ it('links one browser flow to its server request and lookup/SMTP result without 
   assert.deepEqual(linked.find(event => event.message === 'email_otp_received').data, { flow, reqId, stage: 'send' });
   assert.deepEqual(linked.find(event => event.message === 'email_otp_result').data,
     { flow, reqId, stage: 'send', status: 503, reason: 'smtp_authentication_failed' });
-  assert.equal(typeof linked.find(event => event.message === 'email_otp_send_latency').data.smtpAcceptMs, 'number');
+  const latency = linked.find(event => event.message === 'email_otp_send_latency').data;
+  assert.equal(typeof latency.smtpAttemptMs, 'number');
+  assert.ok(!('smtpAcceptMs' in latency));
+  assert.ok(!linked.some(event => event.message === 'email_otp_receipt'));
   assert.doesNotMatch(JSON.stringify(linked), /example\.test|private mail detail/);
   const bad = await post('send', { email: knownEmail, flow: 'private data' });
   assert.ok(events.filter(event => event.data.reqId === bad.headers['x-request-id']).every(event => !('flow' in event.data)));
