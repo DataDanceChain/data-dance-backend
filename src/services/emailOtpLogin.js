@@ -197,14 +197,16 @@ async function requestEmailLoginCode({
   }
 
   const code = randomCode();
+  let receipt;
   try {
-    await sendMail(email, code);
+    receipt = await sendMail(email, code);
   } catch (error) {
     return unavailable(mailFailureReason(error));
   }
 
   pending.set(email, {
     ...pendingEntry,
+    receipt,
     codeHash: hashCode(email, code),
     expiresAt: now + CODE_TTL_MS,
     attempts: 0,
@@ -303,7 +305,8 @@ async function verifyEmailLoginCode({
   if (!eligibleUser(user) || normalizeEmail(user.email) !== email) return invalidCode();
   if (!entry.register && user.id !== entry.userId) return invalidCode();
 
-  return sessionFor(user);
+  const result = sessionFor(user);
+  return entry.receipt ? { ...result, receipt: entry.receipt } : result;
 }
 
 module.exports = {

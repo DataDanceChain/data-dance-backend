@@ -59,6 +59,7 @@ exports.observeEmailOtp = (stage) => (req, res, next) => {
   const flow = req.body?.flow;
   const hasFlow = typeof flow === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(flow);
   const trace = { reqId: req.reqId, stage, ...(hasFlow ? { flow } : {}) };
+  res.locals.emailOtpTrace = trace;
   if (hasFlow) {
     logger.info('email_otp_received', trace);
     res.once('close', () => {
@@ -73,6 +74,19 @@ exports.observeEmailOtp = (stage) => (req, res, next) => {
   });
   next();
 };
+
+function observeReceipt(req, res, stage, receipt) {
+  if (typeof receipt !== 'string' || !/^[0-9a-f]{32}$/.test(receipt)) return;
+  // Correlation between existing private request/flow diagnostics and the
+  // per-send receipt stays internal and never appears in the HTTP body.
+  logger.info('email_otp_receipt', {
+    reqId: req.reqId,
+    ...(res.locals.emailOtpTrace?.flow ? { flow: res.locals.emailOtpTrace.flow } : {}),
+    stage,
+    receipt,
+    atMs: Date.now(),
+  });
+}
 
 function respond(res, result) {
   res.locals.emailOtpReason = result.reason;
@@ -99,7 +113,12 @@ exports.sendEmailCode = async (req, res) => {
     const result = await requestEmailLoginCode({
       email: req.body && req.body.email,
       findUsersByEmail: (email) => measure('lookupMs', findUsersByEmail, email),
-      sendMail: (email, code) => measure('smtpAcceptMs', sendLoginCodeEmail, email, code),
+      sendMail: async (email, code) => {
+        const receipt = await measure('smtpAttemptMs', sendLoginCodeEmail, email, code, { trackOtpReceipt: true });
+        if (receipt) timings.smtpAcceptMs = timings.smtpAttemptMs;
+        observeReceipt(req, res, 'smtp_accepted', receipt);
+        return receipt;
+      },
     });
     return respond(res, result);
   } catch {
@@ -118,6 +137,7 @@ exports.verifyEmailCode = async (req, res) => {
       createUser: createEmailOtpUser,
       openReviewUser,
     });
+    observeReceipt(req, res, 'otp_verified', result.receipt);
     return respond(res, result);
   } catch {
     return fail(res);
