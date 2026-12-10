@@ -113,3 +113,20 @@ test('accepts only the specified Web connector and visibility stages, without pr
   }
   assert.equal(logged.length, 2);
 });
+
+test('accepts only fixed resource observations for a released Web email return', async () => {
+  const { send, logged } = fixture();
+  const base = { flow: randomUUID(), at: Date.now(), platform: 'web', channel: 'web3auth_email',
+    visibility: 'unknown', release: '97666e189341c8e8f8555c8a6f83e2c9b118a591' };
+  const events = ['provider_return_ws_resource_start', 'provider_return_ws_resource_end',
+    'provider_return_ws_resource_unknown', 'provider_return_session_request_start',
+    'provider_return_session_request_end', 'provider_return_session_request_unknown'].map(stage => ({ ...base, stage }));
+  await send(JSON.stringify(events)).expect(204);
+  for (const fields of [{ platform: 'ios' }, { channel: 'google' }, { channel: undefined },
+    { release: undefined }, { release: '97666e1' }, { url: 'https://unrelated.invalid/' },
+    { token: 'private' }, { stage: 'provider_return_session_lock_wait' }]) {
+    await send(JSON.stringify([{ ...events[0], ...fields }])).expect(400);
+  }
+  assert.deepEqual(timingLog(logged[0]), { event: 'wallet_provider_return_timing', providerReturns: events });
+  assert.equal(logged.length, 1);
+});
