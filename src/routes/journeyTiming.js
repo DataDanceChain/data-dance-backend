@@ -3,7 +3,12 @@
 const express = require('express');
 const { corsOrigins } = require('../constants/corsOrigins');
 
+const resourceStages = new Set([
+  'provider_return_ws_resource_start', 'provider_return_ws_resource_end', 'provider_return_ws_resource_unknown',
+  'provider_return_session_request_start', 'provider_return_session_request_end', 'provider_return_session_request_unknown',
+]);
 const returnStages = new Set([
+  ...resourceStages,
   'provider_return_navigation', 'provider_return_init_start', 'provider_return_init_ready',
   'provider_return_sdk_start', 'provider_return_sdk_ready', 'provider_return_sdk_failed',
   'provider_return_connector_ready', 'provider_return_connector_timeout', 'provider_return_connector_failed',
@@ -42,6 +47,7 @@ function validEvent(event, now) {
       (failureStages.has(event.stage) && failureReasons.has(event.reason) && failurePhases.has(event.phase))) &&
     stages.has(event.stage) && platforms.has(event.platform) &&
     (!returnStages.has(event.stage) || event.platform === 'web') &&
+    (!resourceStages.has(event.stage) || (event.channel === 'web3auth_email' && /^[0-9a-f]{40}$/.test(event.release ?? ''))) &&
     Number.isSafeInteger(event.at) && event.at >= now - 20 * 60_000 && event.at <= now + 120_000;
 }
 
