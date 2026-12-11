@@ -1,0 +1,27 @@
+[Unit]
+Description=DDC access feedback receiver
+Requires=ddc-access-feedback.socket
+After=ddc-access-feedback.socket
+
+[Service]
+ExecStart=/usr/bin/python3 -IB /opt/ddc/access-feedback/receiver.py
+DynamicUser=yes
+StateDirectory=ddc-access-feedback
+StateDirectoryMode=0700
+UMask=0077
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=256M
+TasksMax=16
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
