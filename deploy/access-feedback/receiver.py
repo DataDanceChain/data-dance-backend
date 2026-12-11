@@ -42,7 +42,7 @@ PRIVATE_TEXT = re.compile(
     r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", re.I)
 
 
-AUTO_REASONS = REASONS | {"slow", "offline", "restricted_environment"}
+AUTO_REASONS = REASONS | {"slow", "offline", "connection", "restricted_environment"}
 BROWSERS = {"chrome", "safari", "edge", "firefox", "other"}
 DEVICES = {"ios", "android", "desktop"}
 HOSTS = {"wechat", "wecom", "qq", "dingtalk", "feishu", "weibo", "douyin", "alipay", "other"}

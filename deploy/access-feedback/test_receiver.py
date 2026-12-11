@@ -97,6 +97,13 @@ class Tests(unittest.TestCase):
             self.reject(auto(**opts))
         self.assertEqual(self.store.db.execute("SELECT elapsed_ms FROM automatic ORDER BY rowid").fetchall(),[(None,),(0,),(86400000,)])
 
+    def test_connection_reason_is_auto_only(self):
+        self.assertEqual(self.store.put(validated(auto(reason="connection")),100),201)
+        row=self.store.db.execute("SELECT reason,elapsed_ms FROM automatic").fetchone()
+        self.assertEqual(row,("connection",None))
+        self.reject(manual(reason="connection"))
+        self.reject(auto(reason="connected"))
+
     def test_separate_caps_and_retention(self):
         for _ in range(2):
             self.store.put(validated(manual()), 100)
