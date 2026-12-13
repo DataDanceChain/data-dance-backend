@@ -4,6 +4,7 @@ const express = require('express');
 const { corsOrigins } = require('../constants/corsOrigins');
 
 const resourceStages = new Set([
+  'provider_return_session_fetch_start', 'provider_return_session_fetch_end',
   'provider_return_ws_resource_start', 'provider_return_ws_resource_end', 'provider_return_ws_resource_unknown',
   'provider_return_session_request_start', 'provider_return_session_request_end', 'provider_return_session_request_unknown',
 ]);
