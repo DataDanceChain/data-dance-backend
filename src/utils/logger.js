@@ -244,6 +244,7 @@ function createLogger(module) {
   // Add request logging middleware
   logger.requestLogger = (req, res, next) => {
     if (require('./loginObservation').observe(req, res, logger)) return next();
+    if (require('./connectObservation').observe(req, res, logger)) return next();
     const start = Date.now();
     res.on('finish', () => {
       const duration = Date.now() - start;
