@@ -20,6 +20,7 @@ Object.assign(process.env, {
 });
 
 const prisma = require('../../src/utils/prisma');
+const { issueWalletOpen } = require('../../src/services/planetWalletOpen');
 const app = express();
 app.use(express.json());
 app.use('/api/sso', require('../../src/routes/ssoRoutes'));
@@ -37,8 +38,12 @@ test('one Wallet Open elects and approves one PKCE request across concurrent HTT
     const jwtToken = jwt.sign({ id: run, ver: 2 }, process.env.JWT_SECRET, { expiresIn: '5m' });
     const minted = await request(server).post('/api/sso/app-ticket').set('Authorization', `Bearer ${jwtToken}`)
       .send({ client_id: clientId }).expect(200);
-    const exchange = await request(server).post('/api/sso/ticket/exchange')
-      .send({ ticket: minted.body.data.ticket }).expect(200);
+    const claims = await Promise.all(Array.from({ length: 4 }, () =>
+      request(server).post('/api/sso/ticket/exchange').send({ ticket: minted.body.data.ticket })));
+    const winners = claims.filter(res => res.status === 200);
+    assert.equal(winners.length, 1);
+    assert.equal(claims.filter(res => res.status === 400 && res.body.code === 'TICKET_USED').length, 3);
+    const [exchange] = winners;
     const { wallet_open_id: openId, session_token: session } = exchange.body.data;
     assert.match(openId, /^[A-Za-z0-9_-]{43}$/);
     const cookie = exchange.headers['set-cookie'][0].split(';')[0];
@@ -55,6 +60,9 @@ test('one Wallet Open elects and approves one PKCE request across concurrent HTT
     const ids = await Promise.all(Array.from({ length: 4 }, () => start(openId)));
     const ticket = await prisma.ssoTicket.findFirstOrThrow({ where: { clientId, userId: run } });
     assert.ok(ids.includes(ticket.walletOpenAuthorizationId));
+    // A repeated issuance must never replace the first browser's binding.
+    await assert.rejects(issueWalletOpen(prisma, ticket.id, crypto.randomUUID()), /no longer available/);
+    await assert.rejects(issueWalletOpen(prisma, crypto.randomUUID(), crypto.randomUUID()), /no longer available/);
     const losers = ids.filter(id => id !== ticket.walletOpenAuthorizationId);
     assert.equal(losers.length, 3);
     for (const id of losers) await decide(id, true).expect(403);
