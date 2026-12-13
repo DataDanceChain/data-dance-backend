@@ -33,9 +33,15 @@ const smtpOptions = {
   }
 };
 const transporter = missingEnvVars.length === 0 ? nodemailer.createTransport(smtpOptions) : null;
+// On Mailgun, implicit TLS saves the pre-TLS EHLO and STARTTLS round trips.
+// Opt out before restart when port 465 is blocked. Never resend via another port.
+const implicitOtpTls = ['smtp.mailgun.org', 'smtp.eu.mailgun.org'].includes(smtpOptions.host)
+  && process.env.SMTP_PORT === '587' && !smtpSecure
+  && (process.env.EMAIL_OTP_MAILGUN_IMPLICIT_TLS ?? 'true') === 'true';
 // Reuse authenticated connections for OTPs without queuing them behind bulk promotions.
 const loginTransport = missingEnvVars.length === 0 ? nodemailer.createTransport({
   ...smtpOptions,
+  ...(implicitOtpTls ? { port: 465, secure: true, requireTLS: false } : {}),
   pool: true,
   maxConnections: 5,
   maxRequeues: 0, // A lost SMTP acknowledgement must not cause an automatic second send.
