@@ -1,3 +1,4 @@
+const { stage } = require('../utils/loginObservation');
 /**
  * Phase 3 — App→browser hand-off (contract ddc-sso-tge-v0.1 `/api/sso/*`, plan §2.8).
  *
@@ -234,6 +235,7 @@ async function mintTicket(req, res, next, direct) {
     const clientId = typeof req.body?.client_id === 'string' ? req.body.client_id.trim() : '';
     if (!clientId) return fail(res, 400, 'SSO_CLIENT_UNKNOWN', 'client_id is required.');
 
+    stage(req, 'partnerCheck');
     const client = await loadPartnerClient(clientId, req);
     if (!client) return fail(res, 400, 'SSO_CLIENT_UNKNOWN', 'This client is not registered with DataDance.');
     // No initiate_login_uri means the hand-off cannot complete: refuse it here rather than
@@ -265,6 +267,7 @@ async function mintTicket(req, res, next, direct) {
 
     const ticket = newTicket();
     const expiresIn = ticketTtlSec();
+    stage(req, 'createTicket');
     const row = await prisma.ssoTicket.create({
       data: {
         ticketHash: sha256Hex(ticket),
@@ -314,6 +317,7 @@ async function exchangeTicket(req, res, next, ticket, directId) {
 
     const ticketHash = sha256Hex(ticket);
     const now = new Date();
+    stage(req, 'claimTicket');
     const consumed = await prisma.ssoTicket.updateMany({
       where: { ticketHash, consumedAt: null, expiresAt: { gt: now } },
       data: { consumedAt: now },
@@ -325,13 +329,16 @@ async function exchangeTicket(req, res, next, ticket, directId) {
       return fail(res, 400, code, 'This sign-in link is no longer valid. Please try again from the app.');
     }
 
+    stage(req, 'readTicket');
     const row = await prisma.ssoTicket.findUnique({ where: { ticketHash } });
+    stage(req, 'exchangePartner');
     const client = await loadPartnerClient(row.clientId, req);
     if (!client || !client.enabled || !client.initiateLoginUri) {
       logger.warn('sso.exchange_rejected', { reason: 'client_disabled', ticketId: row.id, clientId: row.clientId });
       return fail(res, 403, 'CLIENT_DISABLED', 'This client is not available.');
     }
 
+    stage(req, 'readUser');
     const user = await prisma.user.findUnique({ where: { id: row.userId } });
     if (!user) return fail(res, 400, 'TICKET_INVALID', 'This sign-in link is no longer valid.');
     if (user.disabledAt) return fail(res, 403, 'ACCOUNT_DISABLED', 'This account has been disabled.');
@@ -341,6 +348,7 @@ async function exchangeTicket(req, res, next, ticket, directId) {
         (client.requireVerifiedSession && !(Number(req.authClaims?.ver) >= 2)))) {
       return fail(res, 403, 'WALLET_OPEN_REJECTED', 'Restart sign-in from Wallet.');
     }
+    stage(req, 'session');
     const walletOpenId = configuredPlanet(client)
       ? await issueWalletOpen(prisma, row.id, bindInitiator(req, res)) : null;
     const session = signSsoSession({ userId: user.id, clientId: row.clientId, jti: row.id });

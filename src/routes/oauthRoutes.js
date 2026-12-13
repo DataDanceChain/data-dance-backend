@@ -1,3 +1,4 @@
+const { stage: loginStep } = require('../utils/loginObservation');
 const express = require('express');
 const prisma = require('../utils/prisma');
 const { protect } = require('../middlewares/authMiddleware');
@@ -312,9 +313,11 @@ router.post('/oauth/token', tokenRateLimit, async (req, res) => {
   try {
     const body = req.body || {};
     if (body.grant_type === 'authorization_code') {
+      loginStep(req, 'codeExchange');
       return res.json(await exchangeAuthorizationCode(req, body));
     }
     if (body.grant_type === 'refresh_token') {
+      loginStep(req, 'refresh');
       return res.json(await exchangeRefreshToken(body));
     }
     throw new OAuthError(400, 'unsupported_grant_type', 'Use authorization_code or refresh_token.');
@@ -326,6 +329,7 @@ router.post('/oauth/token', tokenRateLimit, async (req, res) => {
 router.post('/oauth/revoke', revokeRateLimit, async (req, res) => {
   try {
     const body = req.body || {};
+    loginStep(req, 'revoke');
     await revokeToken(body.token || body.refresh_token, { req, body });
     res.set('Cache-Control', 'no-store');
     return res.status(200).json({ revoked: true });

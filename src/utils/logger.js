@@ -243,6 +243,7 @@ function createLogger(module) {
 
   // Add request logging middleware
   logger.requestLogger = (req, res, next) => {
+    if (require('./loginObservation').observe(req, res, logger)) return next();
     const start = Date.now();
     res.on('finish', () => {
       const duration = Date.now() - start;
@@ -263,6 +264,12 @@ function createLogger(module) {
 
   // Add error logging middleware
   logger.errorLogger = (err, req, res, next) => {
+    const path = require('./loginObservation').loginPath(req);
+    if (path) {
+      logger.error('Request failed', { reqId: req.reqId, url: path, method: req.method,
+        reason: ['ETIMEDOUT','ECONNRESET','ECONNREFUSED','P1001','P2024','P2034'].includes(err?.code) ? err.code : 'other' });
+      return next(err);
+    }
     logger.error('Request failed', {
       reqId: req.reqId,
       ...(req.upstreamRequestId ? { upstreamRequestId: req.upstreamRequestId } : {}),

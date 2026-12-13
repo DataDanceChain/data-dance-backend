@@ -1,3 +1,4 @@
+const { stage } = require('../utils/loginObservation');
 const prisma = require('../utils/prisma');
 const { generateToken } = require('../utils/jwtUtils');
 const { createLogger } = require('../utils/logger');
@@ -278,12 +279,14 @@ async function verifiedLogin(req, res, { mode, referralCode, campaignSlug, invit
     });
   }
 
+  stage(req, 'verifyIdentity');
   const { kind, payload } = await verifyIdToken(idToken);
   const identity = extractIdentity(payload, { kind });
   const boundAddress = assertWalletBound(identity, walletAddress);
   const derivedXid = xidFromIdentity(identity);
 
   let referrerId = null;
+  stage(req, 'accountLookup');
   const { user: resolved, action } = await resolveUser(identity, {
     walletAddress: boundAddress,
     prepareCreate: async () => {
@@ -313,6 +316,7 @@ async function verifiedLogin(req, res, { mode, referralCode, campaignSlug, invit
     },
   });
 
+  stage(req, 'accountFinish');
   if (action === 'created') {
     if (referrerId) await settleReferral(resolved.id, referrerId, campaignSlug, referralCode);
     const token = generateToken(resolved.id, { ver: 2 });

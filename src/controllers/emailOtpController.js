@@ -1,3 +1,4 @@
+const { stage: loginStep } = require('../utils/loginObservation');
 const prisma = require('../utils/prisma');
 const { sendLoginCodeEmail } = require('../utils/email');
 const { generateUniqueReferralCode } = require('../utils/referralUtils');
@@ -102,6 +103,7 @@ function fail(res) {
 exports.sendEmailCode = async (req, res) => {
   const timings = {};
   async function measure(key, operation, ...args) {
+    loginStep(req, key === 'lookupMs' ? 'lookup' : 'smtp');
     const start = performance.now();
     try {
       return await operation(...args);
@@ -110,11 +112,13 @@ exports.sendEmailCode = async (req, res) => {
     }
   }
   try {
+    loginStep(req, 'sendCheck');
     const result = await requestEmailLoginCode({
       email: req.body && req.body.email,
       findUsersByEmail: (email) => measure('lookupMs', findUsersByEmail, email),
       sendMail: async (email, code) => {
         const receipt = await measure('smtpAttemptMs', sendLoginCodeEmail, email, code, { trackOtpReceipt: true });
+        loginStep(req, 'recordDelivery');
         if (receipt) timings.smtpAcceptMs = timings.smtpAttemptMs;
         observeReceipt(req, res, 'smtp_accepted', receipt);
         return receipt;
@@ -130,11 +134,12 @@ exports.sendEmailCode = async (req, res) => {
 
 exports.verifyEmailCode = async (req, res) => {
   try {
+    loginStep(req, 'verifyCode');
     const result = await verifyEmailLoginCode({
       email: req.body && req.body.email,
       code: req.body && req.body.code,
-      findUserById,
-      createUser: createEmailOtpUser,
+      findUserById: (...args) => { loginStep(req, 'loadAccount'); return findUserById(...args); },
+      createUser: (...args) => { loginStep(req, 'createAccount'); return createEmailOtpUser(...args); },
       openReviewUser,
     });
     observeReceipt(req, res, 'otp_verified', result.receipt);
