@@ -1,5 +1,6 @@
 const { stage: loginStep } = require('../utils/loginObservation');
 const prisma = require('../utils/prisma');
+const { findUsersByEmail: lookup } = require('../services/emailOtpLookup');
 const { sendLoginCodeEmail } = require('../utils/email');
 const { generateUniqueReferralCode } = require('../utils/referralUtils');
 const {
@@ -15,10 +16,7 @@ const { performance } = require('node:perf_hooks');
 const logger = createLogger('emailOtp');
 
 function findUsersByEmail(email) {
-  return prisma.user.findMany({
-    where: { email: { equals: email, mode: 'insensitive' } },
-    take: 2,
-  });
+  return lookup(prisma, email);
 }
 
 function findUserById(id) {
@@ -28,7 +26,7 @@ function findUserById(id) {
 async function openReviewUser(email) {
   const rows = await findUsersByEmail(email);
   if (rows.length > 1) return null;
-  if (rows.length === 1) return rows[0];
+  if (rows.length === 1) return findUserById(rows[0].id);
   return createEmailOtpUser(email);
 }
 
@@ -48,7 +46,7 @@ async function createEmailOtpUser(email) {
   } catch (error) {
     if (!error || error.code !== 'P2002') throw error;
     const rows = await findUsersByEmail(email);
-    const match = rows.length === 1 ? rows[0] : null;
+    const match = rows.length === 1 ? await findUserById(rows[0].id) : null;
     if (match && eligibleUser(match) && normalizeEmail(match.email) === email) return match;
     return null;
   }
@@ -117,7 +115,10 @@ exports.sendEmailCode = async (req, res) => {
       email: req.body && req.body.email,
       findUsersByEmail: (email) => measure('lookupMs', findUsersByEmail, email),
       sendMail: async (email, code) => {
-        const receipt = await measure('smtpAttemptMs', sendLoginCodeEmail, email, code, { trackOtpReceipt: true });
+        const receipt = await measure('smtpAttemptMs', sendLoginCodeEmail, email, code, {
+          trackOtpReceipt: true,
+          onTiming: (values) => Object.assign(timings, values),
+        });
         loginStep(req, 'recordDelivery');
         if (receipt) timings.smtpAcceptMs = timings.smtpAttemptMs;
         observeReceipt(req, res, 'smtp_accepted', receipt);

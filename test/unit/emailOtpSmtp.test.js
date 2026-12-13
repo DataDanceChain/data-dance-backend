@@ -75,8 +75,7 @@ test('joins one accepted OTP SMTP DATA and its consumed challenge without exposi
   const recipients = ['first', 'second', 'refused', 'ambiguous'].map((name) => name + '@example.test');
   const [first, second, refused, ambiguous] = recipients;
   const user = (email) => ({ id: email.split('@')[0], email, web3authVerifier: 'google' });
-  prisma.user.findMany = async ({ where }) => {
-    const email = where.email.equals;
+  prisma.$queryRaw = async (_sql, email) => {
     return email === ambiguous ? [user(email), user(email)] : [user(email)];
   };
   prisma.user.findUnique = async ({ where }) => user(where.id + '@example.test');
@@ -118,6 +117,11 @@ test('joins one accepted OTP SMTP DATA and its consumed challenge without exposi
   assert.notEqual(a.receipt, 'a'.repeat(32));
   assert.deepEqual(receiptEvents().map(({ receipt, stage }) => [receipt, stage]),
     [[a.receipt, 'smtp_accepted'], [b.receipt, 'smtp_accepted']]);
+  const latency = events.find(({ message, data }) =>
+    message === 'email_otp_send_latency' && data.reqId === firstResponse.headers['x-request-id']).data;
+  for (const key of ['smtpEnvelopeMs', 'smtpMessageMs', 'smtpSetupAndQueueMs']) {
+    assert.ok(Number.isInteger(latency[key]) && latency[key] >= 0, key);
+  }
   assert.equal(receiptEvents()[0].flow, sendFlow);
   assert.equal(receiptEvents()[0].reqId, firstResponse.headers['x-request-id']);
   const failEvents = events.filter((event) => event.data.reqId === failure.headers['x-request-id']);

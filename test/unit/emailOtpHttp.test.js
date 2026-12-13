@@ -68,7 +68,7 @@ beforeEach(() => {
   events.length = 0;
   deliveredCode = undefined;
   mailFailure = undefined;
-  prisma.user.findMany = async ({ where }) => where.email.equals === knownEmail ? [record] : [];
+  prisma.$queryRaw = async (_sql, email) => email === knownEmail ? [record] : [];
   prisma.user.findUnique = async () => record;
 });
 
@@ -136,13 +136,13 @@ it('correlates feature-off, validation and both 429 responses with the server re
 });
 
 it('keeps upstream failures uniform outside the server and classifies them without raw data', async () => {
-  prisma.user.findMany = async () => { throw fakeDbError; };
+  prisma.$queryRaw = async () => { throw fakeDbError; };
   const db = await post('send', { email: knownEmail });
   assert.equal(db.status, 503);
   assert.equal(db.body.code, 'EMAIL_LOGIN_UNAVAILABLE');
   expectEvent(db, 'send', 'db_lookup_failed');
 
-  prisma.user.findMany = async () => [record];
+  prisma.$queryRaw = async () => [record];
   const smtpCases = [
     [{ code: 'EMAIL_DISABLED' }, 'smtp_configuration_missing'],
     [{ code: 'EAUTH', responseCode: 535 }, 'smtp_authentication_failed'],
@@ -202,7 +202,7 @@ it('observes a dropped HTTP client before the in-flight lookup finishes and keep
   const flow = require('node:crypto').randomUUID();
   let started, unblock;
   const entered = new Promise(resolve => { started = resolve; });
-  prisma.user.findMany = () => { started(); return new Promise(resolve => { unblock = resolve; }); };
+  prisma.$queryRaw = () => { started(); return new Promise(resolve => { unblock = resolve; }); };
   const server = app.listen(0, '127.0.0.1');
   try {
     await once(server, 'listening');
