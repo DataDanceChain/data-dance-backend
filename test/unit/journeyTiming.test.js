@@ -94,6 +94,7 @@ test('accepts only the specified Web connector and visibility stages, without pr
     release: 'b72c1ff60a339c281009200aa2ec2f68a808dc31' };
   const observations = [
     'provider_return_auth_ready', 'provider_return_auth_connecting', 'provider_return_auth_connected',
+    'provider_return_embed_pending', 'provider_return_embed_ready', 'provider_return_embed_failed',
     'provider_return_auth_errored', 'provider_return_auth_restore_failed',
     'provider_return_page_hidden', 'provider_return_page_visible',
   ].map(stage => ({ ...base, stage }));

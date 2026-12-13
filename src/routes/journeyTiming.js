@@ -13,6 +13,7 @@ const returnStages = new Set([
   'provider_return_sdk_start', 'provider_return_sdk_ready', 'provider_return_sdk_failed',
   'provider_return_connector_ready', 'provider_return_connector_timeout', 'provider_return_connector_failed',
   'provider_return_auth_ready', 'provider_return_auth_connecting', 'provider_return_auth_connected',
+    'provider_return_embed_pending', 'provider_return_embed_ready', 'provider_return_embed_failed',
   'provider_return_auth_errored', 'provider_return_auth_restore_failed',
   'provider_return_page_hidden', 'provider_return_page_visible',
 ]);
