@@ -276,3 +276,16 @@ test('expired, missing, foreign-source and wrong-audience tokens fail before boo
     assert.equal(await tokens.findUserByPartnerToken(raw, RESOURCE), null);
   }
 });
+
+test('partner token profile removes the four private fields while preserving the backing row', async () => {
+  const fields = ['password', 'privateKey', 'xAccessToken', 'xRefreshToken'];
+  const row = prisma.user.rows[0];
+  for (const field of fields) row[field] = 'fixture-only';
+  const raw = await partnerToken();
+  const result = await tokens.findUserByPartnerToken(raw, RESOURCE);
+  assert.equal(result.user.id, 'synthetic-user');
+  for (const field of fields) {
+    assert.equal(Object.hasOwn(result.user, field), false, field);
+    assert.equal(row[field], 'fixture-only');
+  }
+});

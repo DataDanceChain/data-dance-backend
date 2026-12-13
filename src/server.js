@@ -63,6 +63,33 @@ console.log(describeOldAppSwitches());
 
 const PORT = process.env.PORT || 3000;
 
-app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+async function startServer() {
+  const { sharedAuthStateEnabled, pruneExpired } = require('./utils/authWindowStore');
+  const prisma = require('./utils/prisma');
+  await require('./utils/sharedAuthStartup').checkAuthStartup(process.env, prisma);
+  const server = app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+  const cleanup = sharedAuthStateEnabled() ? setInterval(() => {
+    pruneExpired().catch(() => console.error('Shared authentication cleanup failed'));
+  }, 60000).unref() : null;
+  let closing = false;
+  const drain = () => {
+    if (closing) return;
+    closing = true;
+    if (cleanup) clearInterval(cleanup);
+    server.close(async error => {
+      try {
+        await prisma.$disconnect();
+      } finally {
+        process.exit(error ? 1 : 0);
+      }
+    });
+    server.closeIdleConnections?.();
+  };
+  process.on('SIGTERM', drain);
+  process.on('SIGINT', drain);
+}
+
+startServer().catch(() => {
+  console.error('Cannot initialize API server or shared authentication state');
+  process.exit(1);
 });

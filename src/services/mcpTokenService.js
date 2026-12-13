@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const prisma = require('../utils/prisma');
 const { PARTNER_TOKEN_PREFIX, PARTNER_ACCESS_TTL_SEC, isPartnerAccessToken, samePartnerResource } = require('../constants/partnerClient');
+const { withoutUserSecrets } = require('../utils/userSecretFields');
 
 const TOKEN_PREFIX = 'ddc_mcp_';
 const PARTNER_SOURCE = 'partner';
@@ -33,9 +34,9 @@ async function listMcpTokens(userId) {
   return rows.map(toSummary);
 }
 
-async function createTokenRow(userId, label, extras, prefix) {
+async function createTokenRow(userId, label, extras, prefix, db) {
   const token = createMcpTokenSecret(prefix);
-  const row = await prisma.mcpToken.create({
+  const row = await db.mcpToken.create({
     data: {
       userId,
       tokenHash: hashToken(token),
@@ -51,8 +52,8 @@ async function createTokenRow(userId, label, extras, prefix) {
   return { token, row };
 }
 
-async function issueMcpToken(userId, label, extras = {}) {
-  const { token, row } = await createTokenRow(userId, label, extras, TOKEN_PREFIX);
+async function issueMcpToken(userId, label, extras = {}, db = prisma) {
+  const { token, row } = await createTokenRow(userId, label, extras, TOKEN_PREFIX, db);
   return { token, ...toSummary(row) };
 }
 
@@ -60,7 +61,7 @@ async function issueMcpToken(userId, label, extras = {}) {
  * Partner (TGE) access token: opaque `ddc_tge_…`, audience-bound to the partner resource,
  * 300 s, no refresh token. Stored in the same McpToken table with source 'partner'.
  */
-async function issuePartnerToken(userId, client, { resource, scope } = {}) {
+async function issuePartnerToken(userId, client, { resource, scope } = {}, db = prisma) {
   const ttlSec = Number(client?.accessTtlSec) > 0 ? Number(client.accessTtlSec) : PARTNER_ACCESS_TTL_SEC;
   const expiresAt = new Date(Date.now() + ttlSec * 1000);
   const { token, row } = await createTokenRow(
@@ -74,6 +75,7 @@ async function issuePartnerToken(userId, client, { resource, scope } = {}) {
       expiresAt,
     },
     PARTNER_TOKEN_PREFIX,
+    db,
   );
   return { token, id: row.id, expiresAt: row.expiresAt, createdAt: row.createdAt, expiresIn: ttlSec };
 }
@@ -117,7 +119,8 @@ async function findUserByMcpToken(token) {
  * Resolves a partner access token for the given audience. Returns null unless the token has
  * the `ddc_tge_` prefix, exists, was issued with source 'partner' for exactly this resource
  * and has not expired. Disabled users are returned (the route answers 403 account_disabled),
- * so the whole user row is loaded — `disabledAt` is undefined until that column is merged.
+ * so the whole user row is loaded — `disabledAt` is undefined until that column is merged — and
+ * handed on without its secret columns (src/utils/userSecretFields.js).
  * `lastUsedAt` is refreshed at most once per 30 s, best-effort.
  */
 async function findUserByPartnerToken(token, resource) {
@@ -134,15 +137,13 @@ async function findUserByPartnerToken(token, resource) {
   if (!row.expiresAt || row.expiresAt <= now) return null;
   if (!row.lastUsedAt || now.getTime() - new Date(row.lastUsedAt).getTime() > LAST_USED_WRITE_INTERVAL_MS) {
     try {
-      // Start bookkeeping before the route enters its read-only scope; do not delay identity.
-      // Attach rejection handling immediately, including synchronous client errors below.
       void prisma.mcpToken.update({ where: { id: row.id }, data: { lastUsedAt: now } }).catch(() => {});
     } catch {
       // bookkeeping only
     }
   }
   return {
-    user: row.user,
+    user: withoutUserSecrets(row.user),
     token: {
       id: row.id,
       clientId: row.clientId,
