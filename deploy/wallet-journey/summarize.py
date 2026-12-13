@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import selectors
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -39,23 +40,101 @@ LOGIN = (
     ('login_action', 'login_redirect_done'), ('login_action', 'login_failed'),
     ('login_action', 'login_cancelled'), ('login_action', 'login_timeout'),
 )
+# Each span is computed per attempt, never by subtracting population percentiles.
+LOGIN += (
+    ('login_action', 'native_sdk_start'),
+    ('native_sdk_start', 'native_connect_start'),
+    ('native_connect_start', 'native_connect_return'),
+    ('native_connect_return', 'native_identity_ready'),
+    ('native_identity_ready', 'provider_return'),
+    ('native_connect_return', 'wallet_ready'),
+    ('login_action', 'provider_popup_open'),
+    ('provider_start', 'provider_popup_open'),
+    ('provider_popup_open', 'provider_popup_finished'),
+    ('provider_popup_finished', 'provider_social_resolved'),
+    ('provider_social_resolved', 'provider_return'),
+    ('provider_popup_finished', 'provider_return'),
+    ('provider_popup_finished', 'wallet_ready'),
+    ('provider_return', 'wallet_ready'),
+    ('provider_return', 'login_redirect_done'),
+    ('otp_verify_start', 'wallet_ready'),
+    ('login_action', 'provider_return_navigation'),
+    ('provider_return_navigation', 'provider_return'),
+    ('provider_return_navigation', 'wallet_ready'),
+    ('provider_return_navigation', 'login_redirect_done'),
+)
+RETURN = (
+    ('navigation', 'init_start'), ('init_start', 'sdk_start'), ('init_start', 'init_ready'),
+    ('sdk_start', 'sdk_ready'), ('sdk_ready', 'connector_ready'),
+    ('sdk_start', 'session_read_start'), ('session_read_start', 'session_read'), ('session_read', 'lock_wait'),
+    ('lock_wait', 'lock_acquired'), ('lock_acquired', 'session_fetch_start'),
+    ('lock_acquired', 'session_request_start'), ('sdk_start', 'session_fetch_start'),
+    ('sdk_start', 'session_request_start'), ('session_fetch_start', 'session_fetch_end'),
+    ('session_request_start', 'session_request_end'), ('session_fetch_end', 'decrypt_start'),
+    ('session_request_end', 'decrypt_start'), ('decrypt_start', 'decrypt_end'),
+    ('decrypt_end', 'auth_ready'), ('session_fetch_end', 'auth_ready'),
+    ('session_request_end', 'auth_ready'), ('auth_ready', 'auth_connecting'),
+    ('auth_connecting', 'auth_connected'), ('auth_connected', 'connector_ready'),
+    ('connector_timeout', 'connector_ready'), ('ws_resource_start', 'ws_resource_end'),
+    ('embed_pending', 'embed_ready'), ('page_hidden', 'page_visible'),
+)
+LOGIN += tuple(('provider_return_' + a, 'provider_return_' + b) for a, b in RETURN)
+EXTRA = {'provider_return_' + s for s in (
+    'session_request_unknown', 'ws_resource_unknown', 'sdk_failed', 'connector_failed',
+    'auth_errored', 'auth_restore_failed', 'embed_failed')}
 PLANET = (
     ('open_tap', 'popup_reserved'), ('open_tap', 'ticket_ready'),
     ('ticket_ready', 'launch_requested'), ('launch_requested', 'handoff_navigation'),
     ('handoff_navigation', 'handoff_response'), ('handoff_response', 'handoff_script_fetch'),
     ('handoff_script_fetch', 'handoff_script_loaded'), ('handoff_script_loaded', 'handoff_ready'),
     ('handoff_response', 'handoff_ready'), ('handoff_ready', 'exchange_start'),
+    ('open_tap', 'planet_assets_ready'), ('open_tap', 'planet_invite_ready'),
+    ('exchange_done', 'planet_assets_ready'), ('exchange_done', 'planet_invite_ready'),
     ('exchange_start', 'exchange_done'), ('open_tap', 'exchange_done'), ('open_tap', 'open_failed'),
 )
 TERMINALS = {
     'login': {'wallet_ready': 'success', 'login_failed': 'failed',
               'login_cancelled': 'cancelled', 'login_timeout': 'timedOut',
               'login_redirect_done': 'redirectSuccess', 'login_incomplete': 'incomplete'},
-    'planetHandoff': {'exchange_done': 'success', 'open_failed': 'failed'},
+    'planetHandoff': {'planet_assets_ready': 'success', 'planet_invite_ready': 'success',
+                      'open_failed': 'failed'},
 }
 STAGES = ({p for pair in LOGIN + PLANET for p in pair} |
-          set(TERMINALS['login']) | set(TERMINALS['planetHandoff']) | {'login_backgrounded'})
+          set(TERMINALS['login']) | set(TERMINALS['planetHandoff']) | {'login_backgrounded'} | EXTRA)
 OUTCOMES = ('success', 'redirectSuccess', 'failed', 'cancelled', 'timedOut', 'incomplete', 'pending', 'invalid')
+
+
+# These intervals include a user's action or provider page where the client
+# cannot measure it. No inference from a blur, elapsed threshold or average.
+MIXED = {
+    'login_start→login_action', 'login_action→provider_return', 'provider_start→provider_return',
+    'login_action→wallet_ready', 'login_start→wallet_ready', 'login_action→login_redirect_done',
+    'login_action→login_failed', 'login_action→login_cancelled', 'login_action→login_timeout',
+    'provider_popup_open→provider_popup_finished', 'native_connect_start→native_connect_return',
+    'login_action→provider_return_navigation',
+}
+WAIT_PAIRS = {
+    'email_otp': ('otp_send_start', 'otp_send_done', 'otp_verify_start'),
+    'native': ('native_sdk_start', 'native_connect_start', 'native_connect_return'),
+    'popup': ('login_action', 'provider_popup_open', 'provider_popup_finished'),
+    'redirect': ('login_action', 'provider_start', 'provider_return_navigation'),
+}
+
+
+def observed_wait(events, channel, terminal):
+    # A lower bound for complete flows only. Never add overlapping spans,
+    # or pretend the whole interval prior to our first return signal is system time.
+    if channel == 'other':
+        return None  # May include user choice in the SDK modal before popup open.
+    mode = ('email_otp' if channel == 'email_otp' else
+            'native' if 'native_connect_start' in events else
+            'popup' if 'provider_popup_open' in events else 'redirect')
+    points = [events.get(k) for k in (*WAIT_PAIRS[mode], terminal)]
+    if all(item and not item[2] for item in points):
+        start, pause, resume, end = (item[0][0] for item in points)
+        if start <= pause <= resume <= end and end - start <= WAIT:
+            return pause - start + end - resume
+    return None
 
 
 def clock():
@@ -81,13 +160,13 @@ def dist(values, missing, invalid):
     def percentile(p):
         return values[math.ceil(len(values) * p) - 1] if values else None
     return {'samples': len(values), 'missingEnd': missing, 'invalid': invalid,
-            'p50Ms': percentile(.5), 'p95Ms': percentile(.95), 'maxMs': percentile(1)}
+            'p50Ms': percentile(.5), 'p90Ms': percentile(.9), 'p95Ms': percentile(.95), 'maxMs': percentile(1)}
 
 
 class Journeys:
     def __init__(self, releases):
         self.flows = {}
-        self.releases = releases
+        self.releases = list(releases)
         self.first_log = None
         self.invalid_rows = 0
         self.dropped = 0
@@ -103,14 +182,17 @@ class Journeys:
             return
         if self.first_log is None or received < self.first_log:
             self.first_log = received
-        if b'wallet_journey_timing' not in raw:
+        if b'wallet_journey_timing' not in raw and b'wallet_provider_return_timing' not in raw:
             return
         try:
             row = json.loads(raw)
-            if not isinstance(row, dict) or row.get('event', row.get('message')) != 'wallet_journey_timing':
+            if not isinstance(row, dict) or row.get('event', row.get('message')) not in ('wallet_journey_timing', 'wallet_provider_return_timing'):
                 return
-            events = row.get('events')
-            if not isinstance(events, list) or not 1 <= len(events) <= 12:
+            events, returns = row.get('events', []), row.get('providerReturns', [])
+            if not isinstance(events, list) or not isinstance(returns, list):
+                raise ValueError
+            events = events + returns
+            if not 1 <= len(events) <= 12:
                 raise ValueError
         except (ValueError, RecursionError):
             self.invalid_rows += 1
@@ -158,7 +240,7 @@ class Journeys:
     def reduce(self, now, previous_at=None):
         since = now - WINDOW
         self.prune(since)
-        groups = defaultdict(lambda: {'started': 0, 'outcomes': Counter(), 'spans': defaultdict(
+        groups = defaultdict(lambda: {'started': 0, 'outcomes': Counter(), 'signals': Counter(), 'spans': defaultdict(
             lambda: {'values': [], 'missing': 0, 'invalid': 0}), 'coldOnly': 0})
         fresh = 0
         for events in self.flows.values():
@@ -176,6 +258,12 @@ class Journeys:
             if not since <= received <= now:
                 continue
             at, platform, channel, visibility, release = start
+            if kind == 'login':
+                ambiguous |= any(v[0][1] != platform for v in events.values())
+            else:
+                ambiguous |= any(v[0][1] not in {platform, 'web'} or
+                                 v[2] or not at <= v[0][0] <= at + WAIT
+                                 for v in events.values())
             # Use the initiating platform even when Android/iOS opens a Web handoff.
             # The first concrete channel on that platform may arrive after login_start.
             related = [x for x, _, duplicate in events.values() if x[1] == platform and not duplicate]
@@ -192,6 +280,19 @@ class Journeys:
             g['started'] += 1
             g['coldOnly'] += started == 'login_start'
             finals = [(stage, events[stage]) for stage in TERMINALS[kind] if stage in events]
+            # The first usable destination owns the endpoint, even when invitation
+            # setup later leads to assets. Never count an exchange alone as ready.
+            if kind == 'planetHandoff' and len(finals) == 2 and 'open_failed' not in events:
+                finals = [min(finals, key=lambda item: item[1][0][0])]
+            if kind == 'planetHandoff' and finals:
+                if 'planet_assets_ready' in events and 'planet_invite_ready' in events:
+                    ambiguous |= events['planet_assets_ready'][0][0] == events['planet_invite_ready'][0][0]
+                if finals[0][0] != 'open_failed':
+                    ambiguous |= 'exchange_done' not in events
+                end_at = finals[0][1][0][0]
+                ambiguous |= any(v[0][0] > end_at for name, v in events.items()
+                                 if name not in ('planet_assets_ready', 'planet_invite_ready'))
+            stage = None
             terminal_at = None
             settled = None
             if ambiguous or len(finals) > 1 or len(known_channels) > 1 or len(known_releases) > 1:
@@ -210,7 +311,29 @@ class Journeys:
                 fresh += 1
             if outcome == 'invalid':
                 continue
+            if started != 'login_start' and outcome in ('success', 'redirectSuccess', 'failed', 'timedOut'):
+                g['signals']['decidedAttempts'] += 1
+                g['signals']['failedOrTimedOut'] += int(outcome in ('failed', 'timedOut'))
+            if kind == 'planetHandoff':
+                if 'exchange_done' in events and not events['exchange_done'][2] and events['exchange_done'][0][0] >= at:
+                    g['signals']['exchanged'] += 1
+                if outcome == 'success':
+                    g['signals'][stage] += 1
+                    g['spans']['open_tap→first_ready']['values'].append(terminal_at - at)
+            else:
+                timeout = events.get('provider_return_connector_timeout')
+                if timeout and not timeout[2] and outcome in ('success', 'redirectSuccess') and at <= timeout[0][0] <= terminal_at:
+                    g['signals']['recoveredAfterConnectorTimeout'] += 1
+                if outcome in ('success', 'redirectSuccess'):
+                    wait = observed_wait(events, channel, stage)
+                    metric = g['spans']['observedWait→' + stage]
+                    if wait is None:
+                        metric['missing'] += 1
+                    else:
+                        metric['values'].append(wait)
             for a, b in spans:
+                if kind == 'planetHandoff' and b in ('planet_assets_ready', 'planet_invite_ready') and finals and b != stage:
+                    continue
                 if a not in events:
                     continue
                 metric = g['spans'][a + '→' + b]
@@ -226,11 +349,34 @@ class Journeys:
                 metric['values'].append(right[0] - left[0])
         rows = []
         for (kind, platform, channel, release, visibility), g in sorted(groups.items()):
+            observed = {span: dist(x['values'], x['missing'], x['invalid'])
+                        for span, x in sorted(g['spans'].items())}
+            for span, stats in observed.items():
+                stats['includesInteraction'] = (span in MIXED or
+                    (channel == 'other' and span.endswith('→provider_popup_open')))
+            decisions = g['signals'].get('decidedAttempts', 0)
+            failure_rate = g['signals']['failedOrTimedOut'] / decisions if decisions else None
             rows.append({'journey': kind, 'platform': platform, 'channel': channel, 'release': release,
                          'visibility': visibility, 'started': g['started'], 'coldOnly': g['coldOnly'],
+                         'signals': dict(g['signals']), 'failureRate': failure_rate,
                          'outcomes': {state: g['outcomes'][state] for state in OUTCOMES},
-                         'spans': {span: dist(x['values'], x['missing'], x['invalid'])
-                                   for span, x in sorted(g['spans'].items())}})
+                         'spans': observed})
+        history = {}
+        for row in sorted((r for r in rows if r['release'] in self.releases),
+                          key=lambda r: self.releases.index(r['release'])):
+            key = tuple(row[k] for k in ('journey', 'platform', 'channel', 'visibility'))
+            previous = history.get(key)
+            if previous:
+                delta = {}
+                for span, stats in row['spans'].items():
+                    before = previous['spans'].get(span)
+                    if stats['samples'] and before and before['samples']:
+                        delta[span] = {k: stats[k] - before[k] for k in ('p50Ms', 'p90Ms')}
+                row['previousObservedRelease'] = previous['release']
+                row['deltaMs'] = delta
+                if previous['failureRate'] is not None and row['failureRate'] is not None:
+                    row['failureRateDelta'] = row['failureRate'] - previous['failureRate']
+            history[key] = row
         return rows, fresh
 
 
@@ -358,7 +504,7 @@ def monitor(container, report, threshold, timeout, poll, releases):
                         continue
                     if source_info(container)[0] != source:
                         raise RuntimeError('collector_replaced')
-                    publish(report, {'schemaVersion': 1, 'asOf': date(now), 'windowStart': date(now - WINDOW),
+                    publish(report, {'schemaVersion': 2, 'asOf': date(now), 'windowStart': date(now - WINDOW),
                                      'trigger': due, 'settledSincePrevious': fresh if not changed else None,
                                      'source': {'containerId': source, 'createdAt': date(created_at),
                                                 'changedSincePrevious': changed,
@@ -367,27 +513,52 @@ def monitor(container, report, threshold, timeout, poll, releases):
                                                 'retentionCoverage': 'unverified'},
                                      'input': {'invalidEventsOrRowsSinceAttach': state.invalid_rows,
                                                'droppedAtCapacitySinceAttach': state.dropped},
-                                     'rows': rows, 'planetAssetReady': 'not_observed'})
+                                     'rows': rows, 'planetAssetReady': asset_signal(rows)})
                     previous_at, previous_source = now, source
         finally:
             stop(process)
 
 
+def asset_signal(rows):
+    return 'reported' if any(row['signals'].get('planet_assets_ready') for row in rows) else 'not_observed'
+
+
+def snapshot(releases, now):
+    state = Journeys(releases)
+    lines = Lines()
+    while True:
+        chunk = sys.stdin.buffer.read(65536)
+        for line in lines.feed(chunk or b'\n'):
+            if line.lstrip().startswith(b'{'):
+                line = date(now).encode() + b' ' + line
+            state.evidence(line, now)
+        if not chunk:
+            break
+    rows, _ = state.reduce(now)
+    print(json.dumps({'schemaVersion': 2, 'asOf': date(now), 'windowStart': date(now - WINDOW),
+                      'rows': rows, 'planetAssetReady': asset_signal(rows),
+                      'invalid': state.invalid_rows, 'dropped': state.dropped}, separators=(',', ':')))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--container', default='ddc-journey-collector-v85')
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--container', default='ddc-journey-collector-v86')
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--output', type=Path)
+    mode.add_argument('--stdin', action='store_true')
     parser.add_argument('--threshold', type=int, default=20)
     parser.add_argument('--timeout-seconds', type=int, default=300)
     parser.add_argument('--poll-seconds', type=int, default=15)
     args = parser.parse_args()
-    releases = set(os.getenv('DDC_JOURNEY_RELEASES', '').split())
+    releases = list(dict.fromkeys(os.getenv('DDC_JOURNEY_RELEASES', '').split()))
     if (not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9._-]*', args.container) or
             min(args.threshold, args.timeout_seconds, args.poll_seconds) < 1 or
             args.poll_seconds > args.timeout_seconds or
             len(releases) > 32 or any(not RELEASE.fullmatch(s) for s in releases)):
         parser.error('invalid monitor settings')
     try:
+        if args.stdin:
+            return snapshot(releases, clock())
         monitor(args.container, args.output, args.threshold, args.timeout_seconds, args.poll_seconds, releases)
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, RuntimeError):
         # A subprocess error can carry its raw output. Do not write it to the

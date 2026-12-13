@@ -11,7 +11,15 @@ const resourceStages = new Set([
 const popupStages = new Set([
   'provider_popup_open', 'provider_popup_finished', 'provider_social_resolved',
 ]);
+const sessionStages = new Set([
+  'provider_return_session_read_start', 'provider_return_session_read',
+  'provider_return_lock_wait', 'provider_return_lock_acquired',
+  'provider_return_decrypt_start', 'provider_return_decrypt_end',
+]);
+const nativeStages = new Set(['native_sdk_start','native_connect_start','native_connect_return','native_identity_ready']);
+const planetStages = new Set(['planet_assets_ready', 'planet_invite_ready']);
 const returnStages = new Set([
+  ...sessionStages,
   ...popupStages,
   ...resourceStages,
   'provider_return_navigation', 'provider_return_init_start', 'provider_return_init_ready',
@@ -23,6 +31,7 @@ const returnStages = new Set([
   'provider_return_page_hidden', 'provider_return_page_visible',
 ]);
 const stages = new Set([
+  ...nativeStages, ...planetStages,
   ...returnStages,
   'login_start', 'login_action', 'provider_return', 'account_ready', 'wallet_ready', 'login_failed',
   'provider_start', 'otp_send_start', 'otp_send_done', 'otp_verify_start', 'otp_verify_done',
@@ -53,6 +62,8 @@ function validEvent(event, now) {
       (failureStages.has(event.stage) && failureReasons.has(event.reason) && failurePhases.has(event.phase))) &&
     stages.has(event.stage) && platforms.has(event.platform) &&
     (!returnStages.has(event.stage) || event.platform === 'web') &&
+    (!nativeStages.has(event.stage) || (event.platform !== 'web' && /^[0-9a-f]{40}$/.test(event.release ?? ''))) &&
+    (!sessionStages.has(event.stage) || /^[0-9a-f]{40}$/.test(event.release ?? '')) &&
     (!popupStages.has(event.stage) || (['google', 'apple', 'x', 'other', 'web3auth_email'].includes(event.channel) &&
       /^[0-9a-f]{40}$/.test(event.release ?? ''))) &&
     (!resourceStages.has(event.stage) || (event.channel === 'web3auth_email' && /^[0-9a-f]{40}$/.test(event.release ?? ''))) &&
@@ -89,7 +100,9 @@ function journeyTiming(record, env = process.env) {
   router.post('/', (req, res) => {
     const origin = req.get('origin');
     res.set('Cache-Control', 'no-store');
-    if (!origins.has(origin)) return res.sendStatus(403);
+    // Planet can only report anonymous UX observations. This conveys no login or account authority.
+    const planet = origin === 'https://dataplanet.cc';
+    if (!planet && !origins.has(origin)) return res.sendStatus(403);
     res.set('Access-Control-Allow-Origin', origin).vary('Origin');
     if (!req.is('text/plain')) return res.sendStatus(415);
     const minute = Math.floor(Date.now() / 60_000);
@@ -107,8 +120,10 @@ function journeyTiming(record, env = process.env) {
       let events;
       try { events = JSON.parse(req.body); } catch { return res.sendStatus(400); }
       const now = Date.now();
+      if (planet && (!Array.isArray(events) || events.length !== 1 || !planetStages.has(events[0]?.stage) ||
+        events[0].platform !== 'web' || Object.keys(events[0]).length !== requiredKeys.length)) return res.sendStatus(403);
       if (!Array.isArray(events) || !events.length || events.length > 12 ||
-          !events.every(event => validEvent(event, now))) return res.sendStatus(400);
+          !events.every(event => validEvent(event, now) && planet === planetStages.has(event.stage))) return res.sendStatus(400);
       record(events);
       return res.status(204).end();
     });
