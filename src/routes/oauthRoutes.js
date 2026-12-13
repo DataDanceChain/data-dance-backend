@@ -1,6 +1,7 @@
 const { stage: loginStep } = require('../utils/loginObservation');
 const express = require('express');
 const prisma = require('../utils/prisma');
+const { withoutUserSecrets } = require('../utils/userSecretFields');
 const { protect } = require('../middlewares/authMiddleware');
 const { rateLimiters } = require('../middlewares/rateLimitMiddleware');
 const { createLogger } = require('../utils/logger');
@@ -194,7 +195,7 @@ function consentPrincipal(fallback) {
       }
       const user = await prisma.user.findUnique({ where: { id: claims.userId } });
       if (!user) return ssoSessionExpired(res);
-      req.user = user;
+      req.user = withoutUserSecrets(user);
       // Consumed by decideConsent as ctx.clientId: the session may only answer for its client.
       req.ssoSession = { clientId: claims.clientId, jti: claims.jti };
       return next();

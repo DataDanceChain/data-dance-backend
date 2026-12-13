@@ -1,3 +1,4 @@
+const bridge=require('../services/emailRelease').configuredBridge();
 const express = require('express');
 const { register, login } = require('../controllers/authController');
 const { observeEmailOtp, sendEmailCode, verifyEmailCode } = require('../controllers/emailOtpController');
@@ -17,13 +18,13 @@ router.post('/register', registerUsageLog, rateLimiters.registerIp, rateLimiters
 router.post('/login', rateLimiters.auth, login);
 
 // Temporary email-code sign-in. Closed unless EMAIL_OTP_LOGIN=true.
-router.post('/email-code/send', observeEmailOtp('send'), rateLimiters.emailOtpSend, sendEmailCode);
-router.post('/email-code/verify', observeEmailOtp('verify'), rateLimiters.emailOtpVerify, verifyEmailCode);
+router.post('/email-code/send', observeEmailOtp('send'), rateLimiters.emailOtpSend, bridge('login','send'), sendEmailCode);
+router.post('/email-code/verify', observeEmailOtp('verify'), rateLimiters.emailOtpVerify, bridge('login','verify'), verifyEmailCode);
 
 // Bind a mailbox the user typed. The Web3Auth session is required. A code session cannot
 // use this to change the address it just signed in with.
-router.post('/email-bind/send', protect, rejectEmailOtpSession, rateLimiters.emailBindSend, sendEmailBindCode);
-router.post('/email-bind/verify', protect, rejectEmailOtpSession, rateLimiters.emailBindVerify, verifyEmailBindCode);
+router.post('/email-bind/send', protect, rejectEmailOtpSession, rateLimiters.emailBindSend, bridge('bind','send'), sendEmailBindCode);
+router.post('/email-bind/verify', protect, rejectEmailOtpSession, rateLimiters.emailBindVerify, bridge('bind','verify'), verifyEmailBindCode);
 
 // X binding handled via Web3Auth adapter — no direct custom routes
 
