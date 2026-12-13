@@ -1,7 +1,7 @@
 # Wallet journey operations monitor
 
-This reads only the existing `wallet_journey_timing` records in the independent
-`ddc-journey-collector-v85` container's Docker logs. It uses the host's existing
+This reads only the existing `wallet_journey_timing` and `wallet_provider_return_timing` records in the independent
+`ddc-journey-collector-v86` container's Docker logs. It uses the host's existing
 Python 3.9+ and local Docker CLI with no packages, new container, network service,
 application reload, DB access, or change to collector retention. The one-off
 `scripts/summarizeWalletJourneys.js` remains available for older diagnostic inputs.
@@ -32,13 +32,30 @@ application reload, DB access, or change to collector retention. The one-off
   `coldOnly`; it is not evidence of a failed login attempt. Ambiguous
   terminals, mismatched dimensions or chronologically invalid endpoints
   do not count as successes.
-- Planet's last observed success is handoff exchange, **not** interactive
-  assets. No total from Wallet cold start to interactive Planet assets is
-  inferred. Only stages within the same anonymous flow pair. Exact replay
-  is counted once, conflicting event values are not averaged. Percentiles
-  use nearest rank on observed client-ms pairs, never on missing stages.
-  Empty sample sets report null. The segment counts include only observable
-  pairs and can differ from the outcome counts.
+- Only a reported `planet_assets_ready` or `planet_invite_ready` settles a
+  successful Planet open. The earliest distinct endpoint contributes to
+  `open_tap→first_ready`. Ties, ambiguous duplicates and negative intervals
+  do not contribute. `signals.exchanged` is a handoff count only.
+- Schema 2 preserves p50/p95/max and adds nearest-rank p90. Only real pairs
+  contribute. Null means no valid samples. `includesInteraction` marks mixed
+  intervals, e.g. popup open through provider notification. Popup open does
+  not measure first paint. `observedWait→wallet_ready` and
+  `observedWait→login_redirect_done` are separate per-flow lower bounds.
+  Add only the known waits on both sides of user input. For OTP, add the
+  send roundtrip to verify-start through completion. For popup, use
+  action through popup open and authenticated notification through completion.
+  For redirect, use action through provider start and return navigation
+  through completion. For native, exclude connect-start through connect-return.
+  Missing steps and the optional provider chooser (`other`) yield no inferred
+  total. The exact selection time inside an external page is unknown.
+- `signals.recoveredAfterConnectorTimeout` counts eventual completion after
+  a nonterminal connector timeout. `failureRate` divides explicit errors
+  and terminal timeouts by settled attempts with those results or success.
+  It excludes cancellations, cold-only, invalid, pending and incomplete flows.
+  Set `DDC_JOURNEY_RELEASES` in oldest-to-newest order. `deltaMs` and
+  `failureRateDelta` compare with the previous listed release observed
+  for the same platform, channel, journey and visibility in this window.
+  Positive latency deltas mean slower. Always compare sample counts.
 - This is observed telemetry, not a census. Read the source bounds, input
   counters and report freshness before comparing groups. Docker rotation
   may shorten replay, and the first log after the requested boundary could
@@ -66,7 +83,7 @@ replacement. It does not send app or production traffic.
 This is a standalone systemd unit for the **existing authorized Wallet collector
 host**, not a step in the main API cutover. The host release operator should
 verify the merged checkout SHA and files, confirm there is one running
-`ddc-journey-collector-v85` with the expected image and normal Docker log
+`ddc-journey-collector-v86` with the expected image and normal Docker log
 access, verify `/usr/bin/python3` is at least 3.9 and `docker` resolves
 on the system service PATH. Do not create a second reader if there is already
 an enabled unit of this name. If the next collector uses a different name,
@@ -107,3 +124,15 @@ followed by removing only the installed candidate unit and its monitor files
 (or restoring their prior verified versions), then `systemctl daemon-reload`.
 No collector, API process, route, or log driver should restart. Preserve
 aggregate receipts if needed for the change record.
+
+## Offline or side-by-side snapshot
+
+Use the trusted release list above. Feed Docker timestamped JSONL from the
+last 30 minutes to the same reducer. The report contains aggregate rows only.
+For unprefixed JSONL, receipt time defaults to now, so use it only with
+fresh events. For a release overlap, explicitly combine the two approved
+timestamped collector streams on stdin. No container is opened by this mode.
+
+```sh
+python3 -I deploy/wallet-journey/summarize.py --stdin < collector.jsonl
+```

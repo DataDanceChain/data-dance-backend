@@ -145,3 +145,28 @@ test('popup checkpoints are Web-only, versioned, and reject unrelated data', asy
   }
   assert.equal(logged.length, 1);
 });
+
+test('native, redirect and partner boundaries have separate schemas', async () => {
+  const {send, logged} = fixture();
+  const e = {flow:randomUUID(), platform:'web', at:Date.now(), stage:'planet_assets_ready'};
+  const partner = 'https://dataplanet.cc';
+  for (const stage of ['planet_assets_ready','planet_invite_ready']) {
+    await send(JSON.stringify([{...e,stage}]), partner).expect(204);
+  }
+  await send(JSON.stringify([e])).expect(400);
+  for (const bad of [[e,e],[{...e,stage:'wallet_ready'}],[{...e,token:'test'}],[{...e,platform:'ios'}]]) {
+    await send(JSON.stringify(bad),partner).expect(403);
+  }
+  const r={...e,release:'a'.repeat(40),channel:'web3auth_email'};
+  const rows = ['session_read_start','session_read','lock_wait','lock_acquired','decrypt_start','decrypt_end']
+    .map(step=>({...r,stage:'provider_return_'+step}));
+  await send(JSON.stringify(rows)).expect(204);
+  assert.deepEqual(timingLog(rows).providerReturns, rows);
+  for (const platform of ['android','ios','web']) {
+    const native = ['native_sdk_start','native_connect_start','native_connect_return','native_identity_ready']
+      .map(stage=>({...r,stage,platform}));
+    await send(JSON.stringify(native)).expect(platform==='web'?400:204);
+    await send(JSON.stringify([{...native[0],release:'a'}])).expect(400);
+  }
+  assert.equal(logged.length,5);
+});
