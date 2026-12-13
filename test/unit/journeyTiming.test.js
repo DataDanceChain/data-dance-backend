@@ -121,7 +121,7 @@ test('accepts only fixed resource observations for a released Web email return',
     visibility: 'unknown', release: '97666e189341c8e8f8555c8a6f83e2c9b118a591' };
   const events = ['provider_return_ws_resource_start', 'provider_return_ws_resource_end',
     'provider_return_ws_resource_unknown', 'provider_return_session_request_start',
-    'provider_return_session_request_end', 'provider_return_session_request_unknown'].map(stage => ({ ...base, stage }));
+    'provider_return_session_fetch_start', 'provider_return_session_fetch_end', 'provider_return_session_request_end', 'provider_return_session_request_unknown'].map(stage => ({ ...base, stage }));
   await send(JSON.stringify(events)).expect(204);
   for (const fields of [{ platform: 'ios' }, { channel: 'google' }, { channel: undefined },
     { release: undefined }, { release: '97666e1' }, { url: 'https://unrelated.invalid/' },
