@@ -131,3 +131,17 @@ test('accepts only fixed resource observations for a released Web email return',
   assert.deepEqual(timingLog(logged[0]), { event: 'wallet_provider_return_timing', providerReturns: events });
   assert.equal(logged.length, 1);
 });
+
+test('popup checkpoints are Web-only, versioned, and reject unrelated data', async () => {
+  const {send, logged} = fixture();
+  const flow = randomUUID();
+  const rows = ['provider_popup_open', 'provider_popup_finished', 'provider_social_resolved']
+    .map(stage => ({ flow, at: Date.now(), stage, platform:'web', channel:'other', release:'a'.repeat(40) }));
+  await send(JSON.stringify(rows)).expect(204);
+  assert.deepEqual(timingLog(rows).providerReturns, rows);
+  for (const extra of [{platform:'ios'}, {release:'a'.repeat(7)}, {channel:'email_otp'},
+    {email:'synthetic@example.test'}, {token:'test'}, {url:'test'}, {stage:'provider_popup_other'}]) {
+    await send(JSON.stringify([{...rows[0], ...extra}])).expect(400);
+  }
+  assert.equal(logged.length, 1);
+});
