@@ -623,6 +623,107 @@ describe('Wallet entry to the registered Data Planet client', () => {
     assert.equal((await requestSummary(oldRequest.requestId).set('Authorization', 'Bearer ' + oldSession.token)).status, 200);
   });
 
+  describe('Wallet Web single request', () => {
+    const body = { client_id: clientId };
+    const api = 'https://api.datadance.ai';
+    const wallet = 'https://app.datadance.ai';
+    const open = () => request(server).post('/api/sso/planet/open').set({
+      Host: 'api.datadance.ai', Origin: wallet, 'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-Mode': 'cors',
+      'Sec-Fetch-Dest': 'empty', Authorization: 'Bearer ' + userJwt(),
+    });
+    beforeEach(() => {
+      process.env.PUBLIC_BASE_URL = api;
+      process.env.APP_PUBLIC_URL = wallet;
+    });
+    afterEach(() => {
+      process.env.PUBLIC_BASE_URL = ISSUER;
+      process.env.APP_PUBLIC_URL = 'https://app.test.local';
+    });
+
+    it('returns a bound consent session only, keeps independent access manual and spends once', async () => {
+      const res = await open().send(body).expect(200);
+      assert.equal(res.headers['cache-control'], 'no-store');
+      assert.equal(res.body.data.ticket, undefined);
+      assert.equal(res.body.data.continue_url, undefined);
+      assert.equal(res.body.data.client.client_id, clientId);
+      assert.equal(prisma.store.ssoTicket.length, 1);
+      assert.ok(prisma.store.ssoTicket[0].consumedAt);
+      const session = { token: res.body.data.session_token, openId: res.body.data.wallet_open_id,
+        browserCookie: res.headers['set-cookie'][0].split(';')[0] };
+      const independent = await authorize({ ...params, browserCookie: session.browserCookie });
+      assert.deepEqual(await hint(independent, session), manual);
+      const foreign = await authorize({ ...params, openId: session.openId });
+      assert.deepEqual(await hint(foreign, session), manual);
+      const flow = await authorize({ ...params, ...session });
+      assert.deepEqual(await hint(flow, session), automatic);
+      assert.equal((await consent(session.token, flow.cookie, decision(flow))).status, 200);
+      assert.equal((await consent(session.token, flow.cookie, decision(flow))).status, 400);
+      assert.equal(authzRow(flow.requestId).userId, cUser.id);
+      prisma.store.ssoTicket.length = 0;
+      await requestSummary(flow.requestId).set('Authorization', 'Bearer ' + session.token).expect(401);
+    });
+
+    it('rejects wrong context, extra inputs, untrusted origins, and other clients before minting', async () => {
+      for (const key of ['Sec-Fetch-Site', 'Sec-Fetch-Mode', 'Sec-Fetch-Dest', 'Origin']) {
+        await open().unset(key).send(body).expect(403);
+      }
+      await open().set('Host', 'other.example.test').send(body).expect(403);
+      await open().set('Origin', 'https://dataplanet.cc').send(body).expect(403);
+      await open().set('Sec-Fetch-Site', 'cross-site').send(body).expect(403);
+      await open().send({ client_id: 'tge-test' }).expect(403);
+      await open().send({ ...body, ticket: 'unused' }).expect(403);
+      await open().query({ user: 'other' }).send(body).expect(403);
+      await open().unset('Authorization').send(body).expect(401);
+      process.env.SSO_WALLET_PLANET_CLIENT_ID = 'tge-test';
+      await open().send({ client_id: 'tge-test' }).expect(403);
+      assert.equal(prisma.store.ssoTicket.length, 0);
+    });
+
+    it('retains verified-session requirements, account checks and partner disablement', async () => {
+      process.env.SSO_REQUIRE_VERIFIED_SESSION = 'true';
+      await open().set('Authorization', 'Bearer ' + userJwt({ ver: 1 })).send(body).expect(403);
+      const user = prisma.store.user.find(row => row.id === cUser.id);
+      user.disabledAt = new Date();
+      await open().send(body).expect(403);
+      user.disabledAt = null;
+      user.isOrganization = true;
+      await open().send(body).expect(403);
+      user.isOrganization = false;
+      prisma.store.ssoDeveloperClient.find(row => row.clientId === clientId).enabled = false;
+      await open().send(body).expect(403);
+      assert.equal(prisma.store.ssoTicket.length, 0);
+    });
+
+    it('rejects a partner changed during hand-off without issuing another ticket or bound session', async (t) => {
+      const create = prisma.ssoTicket.create;
+      t.mock.method(prisma.ssoTicket, 'create', async options => {
+        const ticket = await create(options);
+        prisma.store.ssoDeveloperClient.find(row => row.clientId === clientId).initiateLoginUri = 'https://other.example/start';
+        return ticket;
+      });
+      const res = await open().send(body).expect(403);
+      assert.equal(res.body.code, 'WALLET_OPEN_REJECTED');
+      assert.equal(res.headers['set-cookie'], undefined);
+      assert.equal(prisma.store.ssoTicket.length, 1);
+      assert.ok(prisma.store.ssoTicket[0].consumedAt);
+      assert.ok(!prisma.store.ssoTicket[0].walletOpenHash);
+    });
+
+    it('shares the original ticket budget', async () => {
+      for (let n = 0; n < 5; n++) {
+        await request(server).post('/api/sso/app-ticket').set('Authorization', 'Bearer ' + userJwt()).send(body).expect(200);
+      }
+      await open().send(body).expect(429);
+      assert.equal(prisma.store.ssoTicket.length, 5);
+    });
+
+    it('shares the original browser exchange budget before minting', async () => {
+      for (let n = 0; n < 10; n++) await request(server).post('/api/sso/ticket/exchange').send({}).expect(400);
+      await open().send(body).expect(429);
+      assert.equal(prisma.store.ssoTicket.length, 0);
+    });
+  });
+
   it('binds a fresh Wallet Open to one request, its ticket, account and browser', async () => {
     const session = await exchangeSession(clientId);
     assert.match(session.openId, /^[A-Za-z0-9_-]{43}$/);

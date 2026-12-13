@@ -205,7 +205,31 @@ async function ssoSessionRefusal(claims, req) {
  * POST /api/sso/app-ticket — auth: user JWT. Body `{ client_id }`.
  * Rate limit after `protect` so the bucket is per user (5/min), not per IP.
  */
-router.post('/app-ticket', protect, lim('ssoTicket'), async (req, res, next) => {
+router.post('/app-ticket', protect, lim('ssoTicket'), (req, res, next) => mintTicket(req, res, next, false));
+
+// Strictly an optimization for top-level Wallet's credentialed API fetch. Browser
+// metadata alone is not proof of a click or of identity. Never accept a caller's
+// ticket, user, destination, or consent decision. Keep both original rate buckets.
+function walletWebOnly(req, res, next) {
+  res.set('Cache-Control', 'no-store');
+  const origin = 'https://app.datadance.ai';
+  if (appPublicUrl() !== origin || req.get('Origin') !== origin || req.get('Host') !== 'api.datadance.ai' ||
+      (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/$/, '') !== 'https://api.datadance.ai' ||
+      req.get('Sec-Fetch-Site') !== 'same-site' || req.get('Sec-Fetch-Mode') !== 'cors' ||
+      req.get('Sec-Fetch-Dest') !== 'empty' || !req.is('application/json') ||
+      Object.keys(req.query).length || Object.keys(req.body || {}).length !== 1 ||
+      typeof req.body?.client_id !== 'string' || !req.body.client_id ||
+      req.body.client_id !== process.env.SSO_WALLET_PLANET_CLIENT_ID ||
+      !rateLimiters?.ssoTicket || !rateLimiters?.ssoExchange) {
+    return fail(res, 403, 'WALLET_OPEN_UNAVAILABLE', 'Use the standard Wallet hand-off.');
+  }
+  return next();
+}
+
+router.post('/planet/open', walletWebOnly, protect, lim('ssoTicket'), lim('ssoExchange'),
+  (req, res, next) => mintTicket(req, res, next, true));
+
+async function mintTicket(req, res, next, direct) {
   try {
     const clientId = typeof req.body?.client_id === 'string' ? req.body.client_id.trim() : '';
     if (!clientId) return fail(res, 400, 'SSO_CLIENT_UNKNOWN', 'client_id is required.');
@@ -218,6 +242,9 @@ router.post('/app-ticket', protect, lim('ssoTicket'), async (req, res, next) => 
     if (!client.enabled || !client.initiateLoginUri) {
       logger.warn('sso.ticket_rejected', { reason: 'client_disabled', clientId: client.clientId, userId: req.user.id });
       return fail(res, 403, 'CLIENT_DISABLED', 'This client is not available.');
+    }
+    if (direct && (!configuredPlanet(client) || client.clientId !== clientId)) {
+      return fail(res, 403, 'WALLET_OPEN_UNAVAILABLE', 'Use the standard Wallet hand-off.');
     }
     // Without the session key the exchange would consume the ticket and then fail: refuse first.
     // The boot check requires the key while SSO_TGE_ENABLED is on, so this is a backstop.
@@ -250,6 +277,7 @@ router.post('/app-ticket', protect, lim('ssoTicket'), async (req, res, next) => 
       ticketId: row.id, userId: req.user.id, clientId: client.clientId, expiresIn,
     });
 
+    if (direct) return exchangeTicket(req, res, next, ticket, row.id);
     res.set('Cache-Control', 'no-store');
     return res.json({
       status: 'success',
@@ -270,16 +298,18 @@ router.post('/app-ticket', protect, lim('ssoTicket'), async (req, res, next) => 
   } catch (error) {
     return next(error);
   }
-});
+}
 
 /**
  * POST /api/sso/ticket/exchange — public. Body `{ ticket }`.
  * The conditional update IS the single-use guarantee; the lookup that distinguishes
  * expired / used / unknown runs only when that update changed nothing.
  */
-router.post('/ticket/exchange', lim('ssoExchange'), async (req, res, next) => {
+router.post('/ticket/exchange', lim('ssoExchange'), (req, res, next) =>
+  exchangeTicket(req, res, next, typeof req.body?.ticket === 'string' ? req.body.ticket : '', null));
+
+async function exchangeTicket(req, res, next, ticket, directId) {
   try {
-    const ticket = typeof req.body?.ticket === 'string' ? req.body.ticket : '';
     if (!ticket) return fail(res, 400, 'TICKET_INVALID', 'ticket is required.');
 
     const ticketHash = sha256Hex(ticket);
@@ -306,6 +336,11 @@ router.post('/ticket/exchange', lim('ssoExchange'), async (req, res, next) => {
     if (!user) return fail(res, 400, 'TICKET_INVALID', 'This sign-in link is no longer valid.');
     if (user.disabledAt) return fail(res, 403, 'ACCOUNT_DISABLED', 'This account has been disabled.');
 
+    if (directId !== null && (!configuredPlanet(client) || row.id !== directId ||
+        row.clientId !== req.body.client_id || user.id !== req.user.id || !isCEndSubject(user) ||
+        (client.requireVerifiedSession && !(Number(req.authClaims?.ver) >= 2)))) {
+      return fail(res, 403, 'WALLET_OPEN_REJECTED', 'Restart sign-in from Wallet.');
+    }
     const walletOpenId = configuredPlanet(client)
       ? await issueWalletOpen(prisma, row.id, bindInitiator(req, res)) : null;
     const session = signSsoSession({ userId: user.id, clientId: row.clientId, jti: row.id });
@@ -331,7 +366,7 @@ router.post('/ticket/exchange', lim('ssoExchange'), async (req, res, next) => {
   } catch (error) {
     return next(error);
   }
-});
+}
 
 // The router is the module export (one-line mount in app.js); the session helpers ride along
 // so oauthRoutes can accept the same credential without a second copy of the rules.
