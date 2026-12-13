@@ -20,9 +20,6 @@ function idempotencyMiddleware(options = {}) {
 
     const idempotencyKey = req.headers['idempotency-key'] || req.headers['x-idempotency-key'];
     
-    // Store the original request body early to avoid mutations
-    const originalBody = JSON.parse(JSON.stringify(req.body));
-    
     // If idempotency key is required but not provided
     if (required && !idempotencyKey) {
       return res.status(400).json({
@@ -36,6 +33,9 @@ function idempotencyMiddleware(options = {}) {
       return next();
     }
 
+    // Snapshot only requests that need replay protection, before the handler mutates items.
+    const originalBody = JSON.parse(JSON.stringify(req.body ?? null));
+
     // Generate a unique key combining user ID and idempotency key
     const userId = req.user?.id || 'anonymous';
     const storeKey = `${userId}:${req.path}:${idempotencyKey}`;
@@ -48,11 +48,7 @@ function idempotencyMiddleware(options = {}) {
       const requestBodyHash = generateHash(originalBody);
       
       if (cachedEntry.bodyHash !== requestBodyHash) {
-        logger.warn('Idempotency key reused with different request body', {
-          userId,
-          path: req.path,
-          idempotencyKey
-        });
+        logger.warn('Idempotency key reused with different request body');
         
         return res.status(422).json({
           status: 'error',
@@ -61,12 +57,9 @@ function idempotencyMiddleware(options = {}) {
       }
 
       // Return cached response
-      logger.info('Returning cached response for idempotent request', {
-        userId,
-        path: req.path,
-        idempotencyKey
-      });
+      logger.info('Returning cached response for idempotent request');
       
+      if (res.locals) res.locals.connectReplay = true;
       return res.status(cachedEntry.status).json(cachedEntry.body);
     }
 
@@ -99,12 +92,7 @@ function idempotencyMiddleware(options = {}) {
           idempotencyStore.delete(storeKey);
         }, ttl);
 
-        logger.info('Cached response for idempotent request', {
-          userId,
-          path: req.path,
-          idempotencyKey,
-          ttl
-        });
+        logger.info('Cached response for idempotent request');
       }
 
       return originalJson(body);
@@ -168,7 +156,7 @@ function cleanupExpiredEntries() {
 }
 
 // Run cleanup every hour
-setInterval(cleanupExpiredEntries, 60 * 60 * 1000);
+setInterval(cleanupExpiredEntries, 60 * 60 * 1000).unref();
 
 module.exports = {
   idempotencyMiddleware,

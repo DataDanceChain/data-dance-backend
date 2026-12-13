@@ -126,7 +126,7 @@ function createRateLimiter(options = {}) {
     if (clientData.blocked && current < clientData.blockUntil) {
       const retryAfter = (clientData.blockUntil - current) / 1000;
       logger.warn('Rate limit exceeded', {
-        key,
+        key: name === 'upload' ? 'upload' : key,
         requests: clientData.requests.length,
         limit,
         retryAfter: Math.ceil(retryAfter)
@@ -146,7 +146,7 @@ function createRateLimiter(options = {}) {
 
       const retryAfter = (clientData.blockUntil - current) / 1000;
       logger.warn('Rate limit exceeded', {
-        key,
+        key: name === 'upload' ? 'upload' : key,
         requests: clientData.requests.length,
         limit,
         retryAfter: Math.ceil(retryAfter)
@@ -225,6 +225,7 @@ const rateLimiters = {
   // Strict limit for upload endpoints
   upload: createRateLimiter({
     name: 'upload',
+    code: 'upload_rate_limited',
     windowMs: 60 * 1000, // 1 minute
     max: 10, // 10 requests per minute
     message: 'Upload rate limit exceeded. Please wait before uploading more data.',

@@ -1,17 +1,10 @@
 const crawlerService = require('../services/crawlerService');
 const prisma = require('../utils/prisma');
 const { createLogger } = require('../utils/logger');
-const { 
-  checkAmazonDataLimits, 
-  calculateAmazonDataPoints,
-  getAmazonDataRules,
-  checkDataLimits,
-  calculateDataPoints,
-  getDataRules
-} = require('../services/businessRulesService');
+const { getAmazonDataRules } = require('../services/businessRulesService');
 const logger = createLogger('crawlerController');
 const { hasActiveConsent, isCEndSubject } = require('../services/dataLicenceConsent');
-const { isSocialCrawlerSource } = require('../constants/crawlerSources');
+const { crawlerSourceUnavailableReason } = require('../constants/crawlerSources');
 
 /**
  * GET /api/crawler-tasks
@@ -62,6 +55,7 @@ async function getCrawlerTasks(req, res) {
       description: task.description,
       source: task.source,
       status: task.status,
+      available: !crawlerSourceUnavailableReason(task.source),
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
       recordCount: task.recordCount,
@@ -112,6 +106,10 @@ async function createCrawlerTask(req, res) {
       });
     }
 
+    const unavailable = crawlerSourceUnavailableReason(canonicalSource);
+    if (unavailable) {
+      return res.status(409).json({ status: 'fail', code: 'source_unavailable', message: unavailable });
+    }
     const task = await crawlerService.getOrCreateCrawlerTask(userId, canonicalSource, taskId || null);
 
     const template = task.taskId ? crawlerService.getTaskTemplate(canonicalSource, task.taskId) : null;
@@ -181,7 +179,7 @@ async function uploadData(req, res) {
     
     // Handle both {"data": [...]} and direct [...] formats
     let dataItems;
-    if (req.body.data) {
+    if (req.body?.data) {
       dataItems = Array.isArray(req.body.data) ? req.body.data : [req.body.data];
     } else if (Array.isArray(req.body)) {
       dataItems = req.body;
@@ -192,12 +190,13 @@ async function uploadData(req, res) {
     if (!dataItems || dataItems.length === 0) {
       return res.status(400).json({
         status: 'error',
-        message: 'data is required'
+        code: 'empty_batch', message: 'data is required'
       });
     }
 
     // Auto-determine task based on data source
-    let validItems = [];
+    const validItems = [];
+    const submittedIndexes = [];
     const validationErrors = [];
 
     for (let i = 0; i < dataItems.length; i++) {
@@ -206,76 +205,62 @@ async function uploadData(req, res) {
       const itemErrors = validation.errors || [];
       
       if (itemErrors.length > 0) {
-        validationErrors.push(`Item ${i + 1}: ${itemErrors.join(', ')}`);
+        validationErrors.push({
+          index: i,
+          reason: validation.reason || 'validation_error',
+          reasonText: itemErrors.join(', '),
+          errors: itemErrors
+        });
         continue;
       }
 
       validItems.push(item);
+      submittedIndexes.push(i);
     }
 
     if (validItems.length === 0) {
       return res.status(400).json({
         status: 'error',
         message: 'No valid data items found',
-        details: validationErrors
+        details: validationErrors.map(row => `Item ${row.index + 1}: ${row.reasonText}`),
+        data: {
+          submittedCount: dataItems.length, uploadedCount: 0, duplicatesCount: 0,
+          rejectedCount: validationErrors.length, rejectedDetails: validationErrors, pointsEarned: 0
+        }
       });
     }
 
-    const itemsBySource = validItems.reduce((acc, item) => {
-      if (!acc[item.source]) acc[item.source] = [];
-      acc[item.source].push(item);
-      return acc;
-    }, {});
-    
-    const sourceLimits = {};
-    
-    // Check limits for each source
-    for (const [source, items] of Object.entries(itemsBySource)) {
-      if (items.length > 0) {
-        // Social daily cap is applied to newly stored rows inside the upload
-        // transaction. Counting the raw batch here would reject a resync of
-        // posts that are already stored and earn nothing.
-        const limitCheck = await checkDataLimits(
-          userId,
-          source,
-          isSocialCrawlerSource(source) ? 0 : items.length,
-        );
-        
-        if (!limitCheck.allowed) {
-          return res.status(429).json({
-            status: 'error',
-            message: limitCheck.error,
-            data: {
-              source,
-              remainingDaily: limitCheck.remainingDaily,
-              remainingMonthly: limitCheck.remainingMonthly
-            }
-          });
-        }
-        
-        sourceLimits[source] = {
-          remainingDaily: limitCheck.remainingDaily,
-          remainingMonthly: limitCheck.remainingMonthly
-        };
-      }
-    }
-
-    // Upload all data at once - the service will handle source grouping internally
     const result = await crawlerService.uploadCrawlerData(validItems, userId);
 
-    // Enhanced response with detailed information
+    // Service detail indexes refer to the filtered batch. Restore request positions.
+    const serviceDetails = result.duplicateDetails.map(row => ({
+      ...row, index: submittedIndexes[row.index]
+    }));
+    const rejectedDetails = validationErrors.concat(serviceDetails.filter(row => row.reason !== 'duplicate_data'))
+      .sort((a, b) => a.index - b.index);
+
     const responseData = {
+      submittedCount: dataItems.length,
+      rejectedCount: rejectedDetails.length,
+      rejectedDetails,
       uploadedCount: result.uploadedCount,
       pointsEarned: result.pointsEarned,
       duplicatesCount: result.duplicatesCount || 0,
-      duplicateDetails: result.duplicateDetails || [],
+      duplicateDetails: serviceDetails,
       qualityReports: result.qualityReports || [],
       message: result.message || `Data uploaded successfully`
     };
 
     // Add source limits info if data was uploaded
-    if (Object.keys(sourceLimits).length > 0) {
-      responseData.sourceLimits = sourceLimits;
+    if (result.sourceLimits) {
+      responseData.sourceLimits = result.sourceLimits;
+    }
+
+    if (rejectedDetails.length === dataItems.length && rejectedDetails.every(row => row.retryable)) {
+      return res.status(503).json({
+        status: 'error', code: 'quality_review_unavailable', message: 'Order review is temporarily unavailable.',
+        data: responseData
+      });
     }
 
     res.json({
@@ -284,11 +269,11 @@ async function uploadData(req, res) {
     });
 
   } catch (error) {
-    logger.error('Error uploading crawler data:', error);
-
     if (error.statusCode) {
       return res.status(error.statusCode).json({
         status: 'error',
+        ...(error.code && { code: error.code }),
+        ...(error.data && { data: error.data }),
         message: error.message
       });
     }
@@ -296,6 +281,7 @@ async function uploadData(req, res) {
     if (error.message.includes('Daily upload limit') || error.message.includes('Monthly upload limit')) {
       return res.status(429).json({
         status: 'error',
+        code: 'upload_quota_exceeded',
         message: error.message
       });
     }
