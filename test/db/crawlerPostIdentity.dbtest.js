@@ -65,13 +65,27 @@ const row = (source, payload, metadata = {}) => ({
   source,
   type: 'post',
   timestamp: '2026-10-01T10:00:00.000Z',
-  metadata: { sourceUrl: `https://${source}.example/`, ...metadata },
+  metadata: { sourceUrl: source === 'amazon' ? 'https://www.amazon.com/your-orders/orders' : `https://${source}.example/`, ...metadata },
   payload,
 });
 const upload = (name, items) => uploadCrawlerData(items.map((item) => structuredClone(item)), id(name));
 const rowsOf = (name, where = {}) => prisma.crawlerData.findMany({ where: { userId: id(name), ...where } });
 const crawlerPoints = async (name) =>
   (await prisma.point.findMany({ where: { userId: id(name), source: 'crawler' } })).reduce((s, p) => s + Number(p.amount), 0);
+
+async function rejectUnverified(name, items) {
+  const before = [await crawlerPoints(name), (await rowsOf(name)).length];
+  const result = await upload(name, items);
+  assert.deepEqual([result.uploadedCount, result.duplicatesCount, result.pointsEarned], [0,0,0]);
+  assert.deepEqual(result.duplicateDetails.map(row=>row.reason), items.map(()=>'validation_error'));
+  const { CRAWLER_MESSAGES } = require(src('constants/messages.js'));
+  for (const detail of result.duplicateDetails) {
+    const reason = items[detail.index].source === 'facebook'
+      ? CRAWLER_MESSAGES.SOCIAL_NOT_OWN_POST : CRAWLER_MESSAGES.OWN_RECORD_REQUIRED;
+    assert(detail.errors.includes(reason));
+  }
+  assert.deepEqual([await crawlerPoints(name), (await rowsOf(name)).length], before);
+}
 
 describe('Connect upload identity (Postgres)', () => {
   before(async () => {
@@ -145,14 +159,21 @@ describe('Connect upload identity (Postgres)', () => {
     assert.deepEqual([repeat.uploadedCount,repeat.duplicatesCount,repeat.pointsEarned],[0,3,0]);
     assert.equal((await rowsOf('http')).length,3);
     assert.equal(await crawlerPoints('http'),calculateDataPoints('amazon',3));
-    assert.deepEqual(events.map(e=>e.outcome),['failed','failed','inserted','partial','inserted','duplicate']);
+    await send('wallet', [null], 400);
+    assert.deepEqual(events.map(e=>e.outcome),['failed','failed','inserted','partial','inserted','duplicate','failed']);
+    assert.deepEqual(events.map(e=>e.status),[403,503,200,200,200,200,400]);
+    assert.deepEqual(events.map(e=>e.entry),['chrome','chrome','chrome','wallet','wallet','chrome','wallet']);
+    assert.deepEqual(events[0].failures, {data_licence_required:1});
+    assert.deepEqual(events[1].failures, {quality_review_unavailable:1});
+    assert.deepEqual(events[3].failures, {invalid_payload:1, quality_review_unavailable:1});
+    assert.deepEqual(events[6].failures, {invalid_payload:1});
     assert.equal(events[3].entry,'wallet');
     assert.equal(events[5].source,'amazon');
     assert(!JSON.stringify(events).includes(owner));
     assert(!JSON.stringify(events).includes(a.payload.orderid));
   });
 
-  it('resyncs a mixed batch at the last slot and rolls back a new row above the cap', async t => {
+  function approveSyntheticOrders(t) {
     const previousKey = process.env.GEMINI_API_KEY;
     process.env.GEMINI_API_KEY = 'local-test-only';
     t.after(() => {
@@ -164,6 +185,10 @@ describe('Connect upload identity (Postgres)', () => {
       const text = JSON.stringify({ accept: rows.map(r => r.id), reject: [] });
       return { status: 200, data: { candidates: [{ content: { parts: [{ text }] } }] } };
     });
+  }
+
+  it('resyncs a mixed batch at the last slot and rolls back a new row above the cap', async t => {
+    approveSyntheticOrders(t);
     const owner = id('quota');
     const task = await prisma.crawlerTask.create({ data: { userId: owner, source: 'deliveroo', title: 'quota fixtures' } });
     await prisma.crawlerData.createMany({ data: Array.from({ length: 998 }, (_, i) => ({
@@ -222,7 +247,8 @@ describe('Connect upload identity (Postgres)', () => {
     assert.equal((await rowsOf('alice', { source: 'x' })).length, 1);
   });
 
-  it('an order with social-looking links is stored and paid once, across users', async () => {
+  it('an order with social-looking links is stored and paid once, across users', async t => {
+    approveSyntheticOrders(t);
     const order = `112-${String(Date.now()).slice(-7)}-1234567`;
     const amazon = (href) => ({ ...row('amazon', { orderid: order, title: 'Desk lamp', price: 30, currency: 'USD', href }), type: 'order' });
     const first = await upload('alice', [amazon('https://x.com/a/status/1')]);
@@ -236,11 +262,15 @@ describe('Connect upload identity (Postgres)', () => {
     assert.equal(stored[0].userId, id('alice'));
   });
 
-  it('a row skipped by the insert earns nothing; the written row earns its own source points', async () => {
-    const shared = row('shein', { title: `Linen shirt ${RUN}`, date: '2026-09-30', price: 20 }, { host: 'm.shein.com' });
+  it('a row skipped by the insert earns nothing; the written row earns its own source points', async t => {
+    approveSyntheticOrders(t);
+    const shared = row('shein', { orderId: `SH123${RUN}`, title: `Linen shirt ${RUN}`, date: '2026-09-30', price: 20 }, { sourceUrl: 'https://m.shein.com/user/orders', host: 'm.shein.com' });
     const carol = await upload('carol', [shared]);
     assert.equal(carol.uploadedCount, 1);
 
+    // Simulate the earlier app storing this payload under a title key before official ids.
+    const [stored] = await rowsOf('carol');
+    await prisma.crawlerData.update({where:{id:stored.id},data:{sourceId:'title:shein.com:linen shirt:'}});
     // dave's copy of the same shop payload passes the per-user checks but its content hash is
     // already in the table, so the insert skips it; the Amazon order after it is written.
     const order = `113-${String(Date.now()).slice(-7)}-7654321`;
@@ -393,13 +423,13 @@ describe('Connect upload identity (Postgres)', () => {
     const NAMES = ['ann', 'ben', 'cat', 'dan', 'inv'];
     const ids = NAMES.map(id);
     const short = (rowId) => rowId.slice(RUN.length + 1);
-    const order = (n) => `${n}${n}${n}-${RUN}-0000${n}`;
+    const order = (n) => `${n}${n}${n}-${String(parseInt(RUN.slice(2),16)).padStart(7,'0').slice(-7)}-000000${n}`;
     const at = (s) => new Date(`2026-10-12T01:00:${String(s).padStart(2, '0')}.000Z`);
     const sha = (text) => crypto.createHash('sha256').update(text).digest('hex');
     const amazonMeta = { sourceUrl: 'https://www.amazon.com/gp/css/order-history' };
     const amazonPayload = (orderid, href) => ({ orderid, title: 'Desk lamp', price: '30.00', currency: 'USD', ...(href ? { href } : {}) });
     const bookingMeta = { sourceUrl: 'https://secure.booking.com/mytrips' };
-    const bookingPayload = (href) => ({ bookingId: `BK-${RUN}`, hotelName: 'Harbour Hotel', checkIn: '2026-09-01', href });
+    const bookingPayload = (href) => ({ bookingId: `BK${RUN}`, hotelName: 'Harbour Hotel', checkIn: '2026-09-01', href });
     const temuMeta = { sourceUrl: 'https://www.temu.com/bgt_order.html' };
     const temuPayload = { title: `Socks ${RUN}`, href: 'https://x.com/t/status/7' };
     // Metadata with a host of its own: the key uses that host.
@@ -534,7 +564,7 @@ describe('Connect upload identity (Postgres)', () => {
       assert.equal(by['ben-o2'].contentHash, generateContentHash(amazonPayload(order(2), 'https://www.instagram.com/p/AbC123/')));
       assert.equal(by['ann-o3'].sourceId, order(3));
       assert.equal(by['cat-temu'].sourceId, `title:temu.com:socks ${RUN}:`);
-      assert.equal(by['cat-bk-1'].sourceId, `BK-${RUN}`);
+      assert.equal(by['cat-bk-1'].sourceId, `BK${RUN}`);
       for (const name of ['ben-o1', 'dan-o2-link', 'dan-o2', 'cat-bk-2', 'ben-o7-2', 'cat-sh-2']) {
         assert.deepEqual({ sourceId: by[name].sourceId, contentHash: by[name].contentHash }, supersededIdentity(id(name)), name);
       }
@@ -556,20 +586,22 @@ describe('Connect upload identity (Postgres)', () => {
       assert.deepEqual(await snapshot(), rows);
     });
 
-    it('the current upload finds each record as stored and still stores a new order', async () => {
+    it('the current upload finds each record as stored and still stores a new order', async t => {
+      approveSyntheticOrders(t);
       const item = (source, metadata, payload) => ({ source, type: 'order', timestamp: '2026-10-12T00:00:00Z', metadata, payload });
       const again = [
         await upload('ben', [item('amazon', amazonMeta, amazonPayload(order(1), 'https://x.com/someone/status/111'))]),
         await upload('dan', [item('amazon', amazonMeta, amazonPayload(order(2)))]),
         await upload('ann', [item('amazon', amazonMeta, amazonPayload(order(3)))]),
         await upload('ben', [item('amazon', amazonMeta, amazonPayload(order(3), 'https://x.com/other/status/1'))]),
-        await upload('cat', [item('temu', temuMeta, temuPayload)]),
+
         await upload('cat', [item('booking', bookingMeta, bookingPayload('https://www.tiktok.com/@h/video/1003'))]),
         await upload('ann', [item('amazon', amazonMeta, amazonPayload(order(7)))]),
         await upload('ann', [item('shein', { sourceUrl: 'https://m.shein.com/user/orders' }, { orderId: `SH-20-${RUN}`, title: 'Linen shirt' })]),
         await upload('dan', [item('x', xMeta, xRedirect)]),
         await upload('dan', [item('x', xPostMeta, xRedirectPost)]),
       ];
+      await rejectUnverified('cat', [item('temu', temuMeta, temuPayload)]);
       for (const result of again) assert.deepEqual([result.uploadedCount, result.duplicatesCount, result.pointsEarned], [0, 1, 0]);
 
       const fresh = await upload('dan', [item('amazon', amazonMeta, amazonPayload(order(9), 'https://x.com/n/status/9'))]);
@@ -671,11 +703,12 @@ describe('Connect upload identity (Postgres)', () => {
       assert.deepEqual(await snapshot(), rows);
     });
 
-    it('the current upload finds each repaired record as stored', async () => {
+    it('each repaired title key remains readable and cannot earn new credit without an order id', async () => {
       const item = (payload) => ({ source: 'temu', type: 'order', timestamp: '2026-10-12T00:00:00Z', metadata: temuMeta, payload });
       for (const payload of [zed, why, dub]) {
-        const result = await upload('kim', [item(payload)]);
-        assert.deepEqual([result.uploadedCount, result.duplicatesCount, result.pointsEarned], [0, 1, 0]);
+        const key = require(src('utils/crawlerRecordIdentity.js')).extractSourceId('temu', payload, temuMeta);
+        assert.equal((await rowsOf('kim', {sourceId:key})).length, 1);
+        await rejectUnverified('kim', [item(payload)]);
       }
     });
   });
@@ -686,7 +719,7 @@ describe('Connect upload identity (Postgres)', () => {
     const NAMES = ['fbn', 'fbm', 'fba', 'fbo', 'fbr', 'fbd', 'fbu', 'fbw', 'fbv', 'fbx'];
     const ids = NAMES.map(id);
     const post = (name) => `https://facebook.com/jane.doe/posts/pfbid0${RUN}${name}`;
-    const profile = (name) => `https://www.facebook.com/profile.php?id=${RUN}${name}`;
+    const profile = (name) => `https://www.facebook.com/profile.php?id=10000${NAMES.indexOf(name)+1}`;
     const caption = (text) => `${text} ${RUN}`;
     const MARKET = caption('Saturday market in Sham Shui Po, film and a quiet stall.');
     const MORNING = caption('Good morning from Hong Kong, coffee first today.');
@@ -699,6 +732,19 @@ describe('Connect upload identity (Postgres)', () => {
     });
     const counts = (r) => [r.uploadedCount, r.duplicatesCount, r.pointsEarned];
     const titleKey = (text) => `title:facebook.com:${text.toLowerCase()}:`;
+    async function seedLegacy(name, items) {
+      await rejectUnverified(name,items);
+      const userId = id(name);
+      const task = await prisma.crawlerTask.create({data:{ userId,source:'facebook', title:'Historic captions',recordCount:items.length }});
+      await prisma.crawlerData.createMany({data:items.map(row=>({
+        userId, source:'facebook', type:'custom', taskId:task.id, timestamp:new Date(row.timestamp),
+        sourceId:titleKey(row.payload.title), contentHash:generateContentHash(row.payload),
+        metadata:row.metadata, payload:row.payload,
+      }))});
+      await prisma.point.create({data:{userId,source:'crawler',amount:fbPointsFor(items.length),sourceId:'data_upload'}});
+      assert.equal((await rowsOf(name)).length,items.length);
+      assert.equal(await crawlerPoints(name),fbPointsFor(items.length));
+    }
     const fbPoints = calculateDataPoints('facebook', 1);
     const fbPointsFor = (n) => calculateDataPoints('facebook', n);
 
@@ -739,7 +785,7 @@ describe('Connect upload identity (Postgres)', () => {
     it('c3: a row from an earlier App version, then the post link with the same title, is a duplicate', async () => {
       // the earlier version: the profile page as href, two posts with one caption as one row
       const earlier = [fb('fba', profile('fba'), MARKET), fb('fba', profile('fba'), MORNING)];
-      assert.deepEqual(counts(await upload('fba', earlier)), [2, 0, fbPointsFor(2)]);
+      await seedLegacy('fba', earlier);
       const page = [fb('fba', post('market'), MARKET), fb('fba', post('morning1'), MORNING), fb('fba', post('morning2'), MORNING)];
       assert.deepEqual(counts(await upload('fba', page)), [0, 3, 0]);
       assert.deepEqual(counts(await upload('fba', page)), [0, 3, 0]);
@@ -753,24 +799,26 @@ describe('Connect upload identity (Postgres)', () => {
       // title key does not match, so the post is stored once under its permalink, then is a duplicate.
       const comment = caption('Wow, that view from the top is amazing, we should all go together next weekend!');
       const trail = caption('Trail run up Lion Rock before sunrise.');
-      assert.deepEqual(counts(await upload('fbo', [fb('fbo', profile('fbo'), comment)])), [1, 0, fbPoints]);
+      await seedLegacy('fbo', [fb('fbo', profile('fbo'), comment)]);
       assert.deepEqual(counts(await upload('fbo', [fb('fbo', post('trail'), trail)])), [1, 0, fbPoints]);
       assert.deepEqual(counts(await upload('fbo', [fb('fbo', post('trail'), trail)])), [0, 1, 0]);
       assert.equal((await rowsOf('fbo', { source: 'facebook' })).length, 2);
     });
 
-    it('the post link first, then an earlier App version (a second device) with the same title: a duplicate', async () => {
+    it('profile-only replay is denied, verified posts deduplicate and a new verified post still earns credit', async () => {
       const page = [fb('fbd', post('market'), MARKET), fb('fbd', post('ferry'), caption('Evening ferry')), fb('fbd', post('morning1'), MORNING), fb('fbd', post('morning2'), MORNING)];
       assert.deepEqual(counts(await upload('fbd', page)), [4, 0, fbPointsFor(4)]);
       const earlier = [fb('fbd', profile('fbd'), MARKET), fb('fbd', profile('fbd'), caption('Evening ferry')), fb('fbd', profile('fbd'), MORNING)];
-      assert.deepEqual(counts(await upload('fbd', earlier)), [0, 3, 0]);
-      assert.deepEqual(counts(await upload('fbd', earlier)), [0, 3, 0]);
+      await rejectUnverified('fbd', earlier);
+      assert.deepEqual(counts(await upload('fbd', page.slice(0,3))), [0,3,0]);
+      await rejectUnverified('fbd', earlier);
+      assert.deepEqual(counts(await upload('fbd', page.slice(1))), [0,3,0]);
       // a post the 2.0.6 device never sent is new
-      assert.deepEqual(counts(await upload('fbd', [fb('fbd', profile('fbd'), caption('Dim sum with the team'))])), [1, 0, fbPoints]);
+      assert.deepEqual(counts(await upload('fbd', [fb('fbd', post('dimsum'), caption('Dim sum with the team'))])), [1, 0, fbPoints]);
       const rows = await rowsOf('fbd', { source: 'facebook' });
       assert.deepEqual(rows.map((r) => r.sourceId).sort(), [
         ...['market', 'ferry', 'morning1', 'morning2'].map((n) => `title:post:${post(n)}`),
-        titleKey(caption('Dim sum with the team')),
+        `title:post:${post('dimsum')}`,
       ].sort());
       assert.equal(await crawlerPoints('fbd'), fbPointsFor(4) + fbPoints);
     });
@@ -784,20 +832,29 @@ describe('Connect upload identity (Postgres)', () => {
       };
       const SUNSET = caption('Sunset timelapse from the Peak');
       const RACE = caption('Dragon boat race highlights from Stanley');
-      assert.deepEqual(counts(await upload('fbv', [sent('fbv', SUNSET), sent('fbv', RACE)])), [2, 0, fbPointsFor(2)]);
-      assert.deepEqual(counts(await upload('fbv', [sent('fbv', SUNSET), sent('fbv', RACE)])), [0, 2, 0]);
-      assert.deepEqual((await rowsOf('fbv')).map((r) => r.sourceId).sort(), [titleKey(SUNSET), titleKey(RACE)].sort());
-      assert.deepEqual(counts(await upload('fbx', [sent('fbx', caption('Lantern festival lights'))])), [1, 0, fbPoints]);
+      const unavailable = [sent('fbv', SUNSET), sent('fbv', RACE)];
+      await rejectUnverified('fbv',unavailable);
+      await rejectUnverified('fbv',unavailable);
+      await rejectUnverified('fbx',[sent('fbx',caption('Lantern festival lights'))]);
+      const { extractSourceId } = require(src('utils/crawlerRecordIdentity.js'));
+      assert.deepEqual(unavailable.map(row => extractSourceId(row.source, row.payload, row.metadata)),
+        [titleKey(SUNSET), titleKey(RACE)]);
+      const verified = [fb('fbv',post('sunset'),SUNSET),fb('fbv',post('race'),RACE)];
+      assert.deepEqual(counts(await upload('fbv',verified)),[2,0,fbPointsFor(2)]);
+      assert.deepEqual(counts(await upload('fbv',verified)),[0,2,0]);
+      assert.deepEqual(counts(await upload('fbx',[fb('fbx',post('lantern'),caption('Lantern festival lights'))])),[1,0,fbPoints]);
       assert.equal(await prisma.crawlerData.count({ where: { source: 'facebook', sourceId: VIDEOS } }), 0);
     });
 
-    it('o1-o3: an earlier App version only, as before', async () => {
+    it('o1-o3: titles alone are denied and verified posts preserve per-user credit', async () => {
       const COMMENT = caption('Wow, that view from the top is amazing, we should all go together next weekend!');
       const o1 = [fb('fbu', profile('fbu'), MARKET), fb('fbu', profile('fbu'), caption('Evening ferry')), fb('fbu', profile('fbu'), MORNING), fb('fbu', profile('fbu'), COMMENT)];
+      await rejectUnverified('fbu',o1);
+      o1.forEach((item, index)=>{ item.payload.href=post('verified'+index); });
       assert.deepEqual(counts(await upload('fbu', o1)), [4, 0, fbPointsFor(4)]);
       const edited = caption('Saturday market in Sham Shui Po: film and a quiet stall.');
-      assert.deepEqual(counts(await upload('fbu', [fb('fbu', profile('fbu'), edited), fb('fbu', profile('fbu'), caption('Evening ferry'))])), [1, 1, fbPoints]);
-      assert.deepEqual(counts(await upload('fbw', [fb('fbw', profile('fbw'), MARKET), fb('fbw', profile('fbw'), caption('Dim sum with the team'))])), [2, 0, fbPointsFor(2)]);
+      assert.deepEqual(counts(await upload('fbu', [fb('fbu', post('new'), edited), o1[1]])), [1, 1, fbPoints]);
+      assert.deepEqual(counts(await upload('fbw', [fb('fbw', post('market'), MARKET), fb('fbw', post('dimsum'), caption('Dim sum with the team'))])), [2, 0, fbPointsFor(2)]);
       assert.deepEqual([(await rowsOf('fbu')).length, (await rowsOf('fbw')).length], [5, 2]);
     });
 
@@ -878,9 +935,9 @@ describe('Connect upload identity (Postgres)', () => {
 
       it('after the backfill an earlier App version re-syncing the same posts stores nothing and pays nothing', async () => {
         const before = [await snapshot(), await pointsOf()];
-        // the profile page as href, so the rows are keyed by title: fbr-1 and fbr-3 now hold the permalink key
+        // The current gate rejects the old profile-only format before any deduplication.
         const earlier = [FIRST, LATER, caption('Noodles'), caption('Old')].map((text) => fb('fbr', profile('fbr'), text));
-        assert.deepEqual(counts(await upload('fbr', earlier)), [0, 4, 0]);
+        await rejectUnverified('fbr', earlier);
         assert.deepEqual([await snapshot(), await pointsOf()], before);
       });
     });
