@@ -31,10 +31,14 @@ function usableSince() {
 // Called only on the successful single-use ticket exchange. The opaque handle cannot sign in.
 async function issueWalletOpen(db, ticketId, browserNonce) {
   const handle = crypto.randomBytes(32).toString('base64url');
-  await db.ssoTicket.update({
-    where: { id: ticketId },
+  // Only the write count is needed. On Prisma 5.0 update() also reads the row
+  // before and after the write. Do not return a handle if the claim is gone.
+  const claim = await db.ssoTicket.updateMany({
+    where: { id: ticketId, consumedAt: { not: null }, walletOpenHash: null,
+      walletOpenBrowserHash: null, walletOpenAuthorizationId: null },
     data: { walletOpenHash: sha256Hex(handle), walletOpenBrowserHash: sha256Hex(browserNonce) },
   });
+  if (claim.count !== 1) throw new Error('Wallet Open ticket is no longer available');
   return handle;
 }
 
