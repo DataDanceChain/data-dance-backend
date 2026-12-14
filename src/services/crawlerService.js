@@ -323,6 +323,8 @@ async function getOrCreateUserTasks(userId) {
 /**
  * Validate data item according to schema
  */
+const { validOrderFields } = require('../utils/connectOrderFields');
+
 function validateDataItem(item) {
   const errors = [];
   const warnings = [];
@@ -354,6 +356,8 @@ function validateDataItem(item) {
   }
 
   const payload = item.payload && typeof item.payload === 'object' ? item.payload : {};
+
+  if (!validOrderFields(item.source, payload)) errors.push(CRAWLER_MESSAGES.INVALID_PAYLOAD);
 
   // Amazon-specific validation
   if (item.source === 'amazon') {

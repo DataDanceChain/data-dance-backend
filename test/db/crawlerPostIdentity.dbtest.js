@@ -149,6 +149,11 @@ describe('Connect upload identity (Postgres)', () => {
     assert.equal(await crawlerPoints('http'),0);
     mode = 'accept';
     assert.equal((await send('chrome',[a],200)).data.uploadedCount,1);
+    b.payload.lineItems = [{title:'Private fixture item',quantity:2,unitPrice:'1.00',currency:'USD'}, {title:'Another fixture item'}];
+    b.payload.orderTotal = '3.00';
+    b.payload.orderStatus = 'Delivered';
+    // A later client may add structured data to an order that was already credited.
+    a.payload.lineItems = [{title:'Updated details',quantity:1}];
     mode = 'mixed';
     const mixed = (await send('wallet',[a,null,b,c],200)).data;
     assert.deepEqual([mixed.uploadedCount,mixed.duplicatesCount,mixed.rejectedCount],[1,1,2]);
@@ -158,6 +163,10 @@ describe('Connect upload identity (Postgres)', () => {
     const repeat = (await send('chrome',[a,b,c],200)).data;
     assert.deepEqual([repeat.uploadedCount,repeat.duplicatesCount,repeat.pointsEarned],[0,3,0]);
     assert.equal((await rowsOf('http')).length,3);
+    const storedOrder = (await rowsOf('http')).find(r=>r.payload.orderid === b.payload.orderid);
+    assert.deepEqual(storedOrder.payload.lineItems,b.payload.lineItems);
+    assert.equal(storedOrder.payload.orderTotal,'3.00');
+    assert.equal(storedOrder.payload.orderStatus,'Delivered');
     assert.equal(await crawlerPoints('http'),calculateDataPoints('amazon',3));
     await send('wallet', [null], 400);
     assert.deepEqual(events.map(e=>e.outcome),['failed','failed','inserted','partial','inserted','duplicate','failed']);
@@ -171,6 +180,12 @@ describe('Connect upload identity (Postgres)', () => {
     assert.equal(events[5].source,'amazon');
     assert(!JSON.stringify(events).includes(owner));
     assert(!JSON.stringify(events).includes(a.payload.orderid));
+    assert(!JSON.stringify(events).includes('Private fixture item'));
+    assert.equal(events[5].quality.orders,3);
+    assert.equal(events[5].quality.missing.lineItems,1);
+    assert.equal(events[5].points,0);
+    await send('wallet', [{...a,payload:{...a.payload,lineItems:[{title:'Bad',quantity:0}]}}], 400);
+    assert.equal(await crawlerPoints('http'),calculateDataPoints('amazon',3));
   });
 
   function approveSyntheticOrders(t) {
