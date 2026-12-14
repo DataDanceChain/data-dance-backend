@@ -66,6 +66,9 @@ LOGIN += (
 RETURN = (
     ('navigation', 'init_start'), ('init_start', 'sdk_start'), ('init_start', 'init_ready'),
     ('sdk_start', 'sdk_ready'), ('sdk_ready', 'connector_ready'),
+    ('sdk_start', 'frame_start'), ('frame_start', 'frame_ready'),
+    ('frame_ready', 'result_received'), ('result_received', 'tokens_stored'),
+    ('tokens_stored', 'session_read_start'),
     ('sdk_start', 'session_read_start'), ('session_read_start', 'session_read'), ('session_read', 'lock_wait'),
     ('lock_wait', 'lock_acquired'), ('lock_acquired', 'session_fetch_start'),
     ('lock_acquired', 'session_request_start'), ('sdk_start', 'session_fetch_start'),

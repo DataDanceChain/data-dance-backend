@@ -31,6 +31,7 @@ const {
 } = require('../services/ssoDeveloperClient');
 
 const { readActivity } = require('../services/ssoDeveloperActivity');
+const sandbox = require('../services/developerSandbox');
 const router = express.Router();
 const logger = createLogger('developerSso');
 
@@ -71,8 +72,24 @@ function registrationAllowed(req, res, next) {
   return registrationClosed(res);
 }
 
-router.post('/clients', registrationOpen, protect, registrationAllowed, rateLimiters.developerClientCreate, async (req, res) => {
+router.post('/sandbox/clients', registrationOpen, protect, registrationAllowed, rateLimiters.developerClientCreate, noStore, async (req, res) => {
+  if (!sandbox.enabled()) return res.status(404).json({ error: 'sandbox_unavailable' });
+  const body = consoleBody(req);
+  if (body.environment !== undefined && body.environment !== 'sandbox') {
+    return res.status(400).json({ error: 'invalid_environment' });
+  }
   try {
+    return res.status(201).json(await sandbox.create(req.user.id, body));
+  } catch (error) {
+    return sendConsoleError(req, res, error, 'sandbox registration');
+  }
+});
+
+router.post('/clients', registrationOpen, protect, registrationAllowed, rateLimiters.developerClientCreate, noStore, async (req, res) => {
+  try {
+    if (req.body?.environment !== undefined && req.body.environment !== 'production') {
+      return res.status(400).json({ error: 'invalid_environment' });
+    }
     // `protect` set req.user: the client belongs to the account that registered it.
     const created = await createDeveloperClient(req.body || {}, { ownerUserId: req.user.id });
     const issuer = publicBaseUrl(req);
@@ -218,7 +235,11 @@ router.get('/clients/activity', noStore, protect, rateLimiters.developerConsoleR
 router.get('/clients', noStore, protect, rateLimiters.developerConsoleRead, async (req, res) => {
   try {
     const clients = await listOwnedClients(req.user.id);
-    return res.json({ email: req.user.email || null, clients });
+    if (!sandbox.enabled()) return res.json({ email: req.user.email || null, clients });
+    const canRegister = registrationDecision(req.user, req.authClaims).allowed;
+    const tests = await sandbox.list(req.user.id);
+    return res.json({ email: req.user.email || null, sandbox_enabled: true, registration_allowed: canRegister,
+      clients: [...clients.map(client => ({ ...client, environment: 'production' })), ...tests] });
   } catch (error) {
     return sendConsoleError(req, res, error, 'list');
   }
@@ -227,7 +248,9 @@ router.get('/clients', noStore, protect, rateLimiters.developerConsoleRead, asyn
 router.post('/clients/update', noStore, protect, rateLimiters.developerConsoleUpdate, async (req, res) => {
   const body = consoleBody(req);
   try {
-    const client = await updateOwnedClient(req.user.id, body);
+    const client = sandbox.owned(body.client_id)
+      ? await sandbox.change(req.user.id, body, false)
+      : await updateOwnedClient(req.user.id, body);
     audit(req, 'update', body.client_id, 'ok');
     return res.json(client);
   } catch (error) {
@@ -242,6 +265,11 @@ router.post('/clients/secret', noStore, protect, rateLimiters.developerClientRot
     // Everything the answer needs is read before the new hash is written (here, and the client's
     // settings inside rotateOwnedSecret): once the old secret is dead, nothing may fail before the
     // caller has the new one.
+    if (sandbox.owned(body.client_id)) {
+      const result = await sandbox.change(req.user.id, body, true);
+      audit(req, 'rotate_secret', body.client_id, 'ok');
+      return res.json(result);
+    }
     const endpoints = issuerEndpoints(req);
     const { client, clientSecret } = await rotateOwnedSecret(req.user.id, body.client_id);
     // The registration answer's shape, so the console shows the new secret the same way.

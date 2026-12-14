@@ -170,3 +170,17 @@ test('native, redirect and partner boundaries have separate schemas', async () =
   }
   assert.equal(logged.length,5);
 });
+
+test('Auth setup, result and persistence share one Web return flow, no extra fields', async () => {
+  const {send, logged} = fixture();
+  const flow = randomUUID(), at = Date.now() - 1000;
+  const batch = ['frame_start','frame_ready','result_received','tokens_stored'].map((name,i) => ({
+    flow, at: at + i, stage: 'provider_return_' + name, platform: 'web', release: 'a'.repeat(40), channel: 'web3auth_email',
+  }));
+  await send(JSON.stringify(batch)).expect(204);
+  assert.deepEqual(timingLog(logged[0]).providerReturns, batch);
+  for (const change of [{platform:'ios'}, {release:'a123456'}, {stage:'provider_return_frame_unknown'}, {detail:'no'}]) {
+    await send(JSON.stringify([{...batch[0], ...change}])).expect(400);
+  }
+  assert.equal(logged.length, 1);
+});

@@ -9,6 +9,8 @@ const partner = new Set([
   'GET /me', 'GET /status', 'GET /points/history', 'GET /referral-network',
   'POST /referral/bind', 'POST /referral/bind/check',
 ]);
+const sandbox = require('./developerSandbox');
+const sandboxRoutes = new Set([...oauth, 'POST /oauth/authorize', 'GET /partner/sso/me']);
 const queue = [];
 let dropped = 0;
 let active;
@@ -18,15 +20,16 @@ function observe(req, res, next) {
   if (!enabled()) return next();
   const route = req.method + ' ' + req.path;
   const isPartner = partner.has(route) && ['/partner/sso', '/partner/tge'].includes(req.baseUrl);
-  if (!isPartner && !oauth.has(route)) return next();
-  const operation = isPartner ? req.method + ' ' + req.baseUrl + req.path : route;
+  const test = req.baseUrl === '/sandbox' && sandboxRoutes.has(route);
+  if (!test && !isPartner && !oauth.has(route)) return next();
+  const operation = isPartner || test ? req.method + ' ' + req.baseUrl + req.path : route;
   const start = performance.now();
   res.once('finish', () => {
     const client = isPartner ? req.partner?.client?.clientId : req.oauthTokenClientId || req.activityClientId;
-    if (!consoleClientId(client) || !uuid.test(req.reqId)) return;
+    if ((test && !sandbox.owned(client)) || !consoleClientId(client) || !uuid.test(req.reqId)) return;
     if (queue.length >= 2000) { dropped++; return; }
     queue.push({
-      client, operation, id: req.reqId, status: res.statusCode,
+      client, operation, test, id: req.reqId, status: res.statusCode,
       ms: Math.round(performance.now() - start), at: new Date().toISOString(),
     });
   });
@@ -36,6 +39,21 @@ function observe(req, res, next) {
 // Both reads and writes use a database-computed scope. Ownership changes partition the history.
 // Misses (including static clients without an owner) cannot create rows.
 async function persist(batch) {
+  const live = batch.filter(e => !e.test);
+  const tests = batch.filter(e => e.test);
+  if (live.length) await persistLive(live);
+  if (!tests.length) return;
+  await prisma.$executeRaw`
+    INSERT INTO "SsoDeveloperActivity" ("requestId", "scopeKey", "at", "operation", "status", "durationMs")
+    SELECT e.id, sha256(convert_to(jsonb_build_array('sandbox',c."clientId",c."ownerUserId")::text,'UTF8')),
+      e.at, e.operation, e.status, e.ms
+    FROM jsonb_to_recordset(${JSON.stringify(tests)}::jsonb)
+      AS e(id uuid, client text, at timestamptz, operation text, status int, ms int)
+    JOIN "DeveloperSandboxClient" c ON c."clientId" = e.client
+    ON CONFLICT ("requestId") DO NOTHING`;
+}
+
+async function persistLive(batch) {
   await prisma.$executeRaw`
     INSERT INTO "SsoDeveloperActivity" ("requestId", "scopeKey", "at", "operation", "status", "durationMs")
     SELECT e.id, sha256(convert_to(jsonb_build_array(c.id,c."ownerUserId")::text,'UTF8')),
@@ -83,10 +101,20 @@ async function readActivity(owner, query) {
     throw new DeveloperClientError(400, 'invalid_request', 'Invalid client or request ID.');
   }
   if (!enabled()) return null;
+  // The sandbox has no production client row. Authorize the current owner separately.
+  let test = false;
+  if (sandbox.enabled() && sandbox.owned(client)) {
+    const [owned] = await prisma.$queryRaw`SELECT 1 FROM "DeveloperSandboxClient"
+      WHERE "clientId"=${client} AND "ownerUserId"=${owner}`;
+    if (!owned) throw new DeveloperClientError(404, 'not_found', 'This client is not on this account.');
+    test = true;
+  }
   const rows = await prisma.$queryRaw`
     WITH owned AS (
       SELECT sha256(convert_to(jsonb_build_array(id,"ownerUserId")::text,'UTF8')) AS key
-      FROM "SsoDeveloperClient" WHERE "clientId" = ${client} AND "ownerUserId" = ${owner}
+      FROM "SsoDeveloperClient" WHERE "clientId" = ${client} AND "ownerUserId" = ${owner} AND NOT ${test}::boolean
+      UNION ALL SELECT sha256(convert_to(jsonb_build_array('sandbox',${client}::text,${owner}::text)::text,'UTF8'))
+      WHERE ${test}::boolean
     ), calls AS (
       SELECT a.* FROM "SsoDeveloperActivity" a JOIN owned ON a."scopeKey" = owned.key
       WHERE a."at" >= now() - interval '24 hours'

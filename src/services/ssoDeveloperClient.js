@@ -403,6 +403,7 @@ async function rotateOwnedSecret(ownerUserId, clientIdValue) {
 }
 
 module.exports = {
+  cleanName, cleanEmail, cleanRedirects,
   DeveloperClientError,
   DEVELOPER_SCOPES,
   DEVELOPER_STATUS_FIELDS,

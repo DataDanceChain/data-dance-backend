@@ -1360,3 +1360,28 @@ model SsoDeveloperActivity {
   @@index([scopeKey, at])
   @@index([at])
 }
+
+model DeveloperSandboxClient {
+  clientId     String @id
+  ownerUserId  String
+  clientName   String
+  secretHash   String
+  redirectUris String[]
+  enabled      Boolean @default(true)
+  revision     Int @default(1)
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([ownerUserId])
+}
+
+model DeveloperSandboxGrant {
+  digest    String @id
+  clientId  String
+  revision  Int
+  challenge String?
+  redirect  String
+  issued    DateTime @default(now()) @db.Timestamptz(3)
+  expires   DateTime @db.Timestamptz(3)
+
+  @@index([expires])
+}
