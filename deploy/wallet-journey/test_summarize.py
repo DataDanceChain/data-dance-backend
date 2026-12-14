@@ -147,6 +147,25 @@ class Tests(unittest.TestCase):
                      ('decrypt_start', 'decrypt_end')]:
             self.assertEqual(result['spans'][f'provider_return_{a}→provider_return_{b}']['p90Ms'], 10)
 
+    def test_reentry_is_an_ambiguous_navigation_not_a_missing_terminal(self):
+        for a, b in ((36669, 70387), (70387, 36669), (36669, 36669)):
+            for stage in ('wallet_ready', 'login_redirect_done'):
+                with self.subTest(a=a, b=b, stage=stage):
+                    state = Journeys([RELEASE])
+                    def p(k, ms):
+                        return event(1, k, T + ms, channel='web3auth_email', release=RELEASE)
+                    ingest(state, p('login_action', 0), p('provider_start', 89),
+                           p('provider_return_navigation', a), p('provider_return_navigation', b),
+                           p('provider_return', 81751), p(stage, 84387), received=T+84400)
+                    row, = state.reduce(T + 84401)[0]
+                    self.assertEqual(row['signals']['decidedAttempts'], 1)
+                    self.assertEqual(row['signals']['failedOrTimedOut'], 0)
+                    self.assertEqual(row['signals'].get('ambiguousReturnNavigation', 0), int(a != b))
+                    span = row['spans']['observedWait→' + stage]
+                    self.assertEqual(span['missingEnd'], 0)
+                    self.assertEqual(span['invalid'], int(a != b))
+                    self.assertEqual(span['samples'], int(a == b))
+
     def test_otp_and_native_have_independent_observable_wait(self):
         state = Journeys([])
         for n, channel, platform, trace in [
