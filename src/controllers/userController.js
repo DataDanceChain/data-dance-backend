@@ -1,3 +1,4 @@
+const { walletPoint } = require('../utils/walletPoint');
 const bcrypt = require('bcryptjs');
 const prisma = require('../utils/prisma');
 const { formatReferralCodeForDisplay, withDisplayReferralCode } = require('../utils/referralCodeFormat');
@@ -181,6 +182,7 @@ exports.getUserPoints = async (req, res) => {
   try {
     // 获取用户积分记录
     const pointRecords = await prisma.point.findMany({
+      select: { id: true, amount: true, createdAt: true, source: true, sourceId: true },
       where: { userId: req.user.id },
       orderBy: { createdAt: 'desc' }
     });
@@ -192,7 +194,7 @@ exports.getUserPoints = async (req, res) => {
       status: 'success',
       data: {
         totalPoints,
-        history: pointRecords
+        history: pointRecords.map(walletPoint)
       }
     });
   } catch (error) {
