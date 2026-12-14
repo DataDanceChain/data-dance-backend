@@ -116,6 +116,8 @@ app.set('trust proxy', Number.isFinite(trustProxyHops) ? trustProxyHops : 2);
 // 请求 ID：reqId 永远由我们生成（审计锚点不能由被审计方挑选）；上游送来的 X-Request-Id 只作为
 // upstreamRequestId 并排记录，用于跨系统对账，绝不当主键。见 src/middlewares/requestIdMiddleware.js
 app.use(requestIdMiddleware);
+app.use('/api/crawler/observe', require('./routes/connectTiming').connectTiming(
+  stage => logger.info('connect_stage_v1', stage)));
 
 // 中间件 - 生产环境也需要 CORS
 // Anonymous stage durations use a small body budget and never enter the request logger.

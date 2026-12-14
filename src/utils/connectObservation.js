@@ -19,6 +19,13 @@ const count = n => Number.isSafeInteger(n) && n >= 0 ? n : 0;
 const entry = value => ['chrome', 'wallet'].includes(value) ? value : 'unknown';
 const source = value => sources.has(value) || value === 'mixed' ? value : 'unknown';
 
+const { shops, qualityCounts } = require('./connectOrderFields');
+const stages = new Set(['opened','login_required','login_ready','orders_ready','blocked','empty','no_records','extracted','upload_error']);
+function validStage(event) {
+  return event && typeof event === 'object' && Object.keys(event).length === 3 &&
+    entry(event.entry) !== 'unknown' && shops.has(event.source) && stages.has(event.stage);
+}
+
 function rejection(row) {
   if (row?.reason === 'validation_error') return errors.get(row.errors?.[0]) || 'validation_error';
   return reasons.has(row?.reason) ? row.reason : 'other';
@@ -43,7 +50,7 @@ function receipt(body, status, replayed) {
   }
   const outcome = status >= 400 ? 'failed' : rejected ? (inserted || duplicate ? 'partial' : 'rejected')
     : inserted ? 'inserted' : duplicate ? 'duplicate' : 'failed';
-  return { outcome, inserted, duplicate, rejected, retryable, failures };
+  return { outcome, inserted, duplicate, rejected, retryable, failures, points: data?.pointsEarned === undefined ? null : count(data.pointsEarned) };
 }
 
 function observe(req, res, logger) {
@@ -64,6 +71,9 @@ function observe(req, res, logger) {
     if (logged) return;
     logged = true;
     const detail = completed ? result || receipt(null, res.statusCode, false) : { outcome: 'interrupted' };
+    if (completed && res.statusCode === 200 && detail.outcome !== 'replayed') {
+      detail.quality = qualityCounts(context.source,rows);
+    }
     logger.info('connect_upload_v1', { ...context, ...detail, status: completed ? res.statusCode : 0, duration: Date.now() - start });
   }
   res.once('finish', () => log(true));
@@ -71,4 +81,4 @@ function observe(req, res, logger) {
   return true;
 }
 
-module.exports = { observe, receipt, count, entry, source, reasons, outcomes };
+module.exports = { validStage, observe, receipt, count, entry, source, reasons, outcomes };

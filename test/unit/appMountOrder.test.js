@@ -259,3 +259,12 @@ describe('src/app mount order', () => {
     assert.notEqual(bFirst.status, 429, 'another user on the same IP is not');
   });
 });
+
+it('Connect stage route accepts anonymous labels before generic parsers and protected crawler routes', async () => {
+  const observe = () => request(server).post('/api/crawler/observe').set('Origin','https://localhost');
+  const stage = {entry:'wallet',source:'amazon',stage:'opened'};
+  await observe().send(stage).expect(204);
+  await observe().send({...stage, additional:'private'}).expect(400);
+  await observe().send({...stage, additional:'x'.repeat(1024)}).expect(413);
+  await request(server).post('/api/crawler/upload').send([]).expect(401);
+});
