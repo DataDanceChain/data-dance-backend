@@ -327,7 +327,13 @@ class Journeys:
                 if outcome in ('success', 'redirectSuccess'):
                     wait = observed_wait(events, channel, stage)
                     metric = g['spans']['observedWait→' + stage]
-                    if wait is None:
+                    navigation = events.get('provider_return_navigation')
+                    if wait is None and navigation and navigation[2]:
+                        # A terminal exists. Conflicting navigation records prevent
+                        # pairing, but do not establish a second provider sign-in.
+                        metric['invalid'] += 1
+                        g['signals']['ambiguousReturnNavigation'] += 1
+                    elif wait is None:
                         metric['missing'] += 1
                     else:
                         metric['values'].append(wait)
