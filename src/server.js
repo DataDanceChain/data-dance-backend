@@ -67,6 +67,7 @@ async function startServer() {
   const { sharedAuthStateEnabled, pruneExpired } = require('./utils/authWindowStore');
   const prisma = require('./utils/prisma');
   await require('./utils/sharedAuthStartup').checkAuthStartup(process.env, prisma);
+  const stopActivity = require('./services/ssoDeveloperActivity').startWriter();
   const server = app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
   const cleanup = sharedAuthStateEnabled() ? setInterval(() => {
     pruneExpired().catch(() => console.error('Shared authentication cleanup failed'));
@@ -78,6 +79,7 @@ async function startServer() {
     if (cleanup) clearInterval(cleanup);
     server.close(async error => {
       try {
+        await stopActivity();
         await prisma.$disconnect();
       } finally {
         process.exit(error ? 1 : 0);
