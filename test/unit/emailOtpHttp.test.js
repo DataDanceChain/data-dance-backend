@@ -226,3 +226,27 @@ it('observes a dropped HTTP client before the in-flight lookup finishes and keep
     if (server.listening) server.close();
   }
 });
+
+it('logs only safe SMTP refusal stages and numeric replies, never provider text', async () => {
+  prisma.$queryRaw = async () => [record];
+  for (const [command, responseCode, stage] of [
+    ['MAIL FROM', 451, 'sender'],
+    ['RCPT TO', 550, 'recipient'],
+    ['DATA', 452, 'data'],
+    ['RCPT TO:<hidden@example.test>', 550, 'other'],
+    ['DATA', '550', undefined],
+  ]) {
+    clearRateLimitStore();
+    resetEmailOtpState();
+    mailFailure = Object.assign(new Error('hidden provider text'), {
+      code: 'EENVELOPE', command, responseCode, response: 'hidden@example.test',
+    });
+    const response = await post('send', { email: knownEmail });
+    assert.equal(response.status, 503);
+    const timing = events.find(e => e.message === 'email_otp_send_latency' &&
+      e.data.reqId === response.headers['x-request-id']).data;
+    assert.equal(timing.smtpRefusalStage, stage);
+    assert.equal(timing.smtpReplyCode, stage ? responseCode : undefined);
+    assert.doesNotMatch(JSON.stringify([events, response.body]), /hidden|MAIL FROM|RCPT TO/);
+  }
+});

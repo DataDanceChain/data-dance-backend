@@ -98,6 +98,18 @@ function fail(res) {
   return res.status(500).json({ status: 'error', message: 'Server error' });
 }
 
+// Never log provider text, addresses or raw commands. DATA can fail either
+// before the body is sent or after the final dot (Nodemailer EMESSAGE).
+function refusalStage(error) {
+  if (error.code === 'EAUTH') return 'auth';
+  switch (error.command) {
+    case 'MAIL FROM': return 'sender';
+    case 'RCPT TO': return 'recipient';
+    case 'DATA': return error.code === 'EMESSAGE' ? 'message' : 'data';
+    default: return 'other';
+  }
+}
+
 exports.sendEmailCode = async (req, res) => {
   const timings = {};
   async function measure(key, operation, ...args) {
@@ -105,6 +117,13 @@ exports.sendEmailCode = async (req, res) => {
     const start = performance.now();
     try {
       return await operation(...args);
+    } catch (error) {
+      const reply = error?.responseCode;
+      if (key === 'smtpAttemptMs' && Number.isInteger(reply) && reply >= 400 && reply < 600) {
+        timings.smtpReplyCode = reply;
+        timings.smtpRefusalStage = refusalStage(error);
+      }
+      throw error;
     } finally {
       timings[key] = Math.round(performance.now() - start);
     }
