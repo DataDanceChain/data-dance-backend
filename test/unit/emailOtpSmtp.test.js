@@ -128,6 +128,9 @@ test('joins one accepted OTP SMTP DATA and its consumed challenge without exposi
   const failLatency = failEvents.find((event) => event.message === 'email_otp_send_latency').data;
   assert.equal(typeof failLatency.smtpAttemptMs, 'number');
   assert.ok(!Object.hasOwn(failLatency, 'smtpAcceptMs'));
+  assert.equal(failLatency.smtpReplyCode, 554);
+  assert.equal(failLatency.smtpRefusalStage, 'message');
+  assert.doesNotMatch(JSON.stringify(failEvents), /synthetic DATA refused/);
   assert.equal((await post('verify', { email: refused, code: rejected.code })).status, 401);
   const wrong = a.code === '000000' ? '111111' : '000000';
   assert.equal((await post('verify', { email: first, code: wrong })).status, 401);
