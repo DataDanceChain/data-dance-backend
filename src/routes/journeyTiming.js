@@ -12,6 +12,8 @@ const popupStages = new Set([
   'provider_popup_open', 'provider_popup_finished', 'provider_social_resolved',
 ]);
 const sessionStages = new Set([
+  'provider_return_frame_start', 'provider_return_frame_ready',
+  'provider_return_result_received', 'provider_return_tokens_stored',
   'provider_return_session_read_start', 'provider_return_session_read',
   'provider_return_lock_wait', 'provider_return_lock_acquired',
   'provider_return_decrypt_start', 'provider_return_decrypt_end',
