@@ -1347,3 +1347,16 @@ model DdcAuthWindow {
 
   @@index([expiresAt], map: "DdcAuthWindow_expiry_idx")
 }
+
+/// Last 24h of attributed SSO responses. scopeKey binds one client registration and owner.
+model SsoDeveloperActivity {
+  requestId   String   @id @db.Uuid
+  scopeKey    Bytes
+  at          DateTime @db.Timestamptz(3)
+  operation   String
+  status      Int
+  durationMs  Int
+
+  @@index([scopeKey, at])
+  @@index([at])
+}

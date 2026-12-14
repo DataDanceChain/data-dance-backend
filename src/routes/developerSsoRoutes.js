@@ -30,6 +30,7 @@ const {
   rotateOwnedSecret,
 } = require('../services/ssoDeveloperClient');
 
+const { readActivity } = require('../services/ssoDeveloperActivity');
 const router = express.Router();
 const logger = createLogger('developerSso');
 
@@ -203,6 +204,16 @@ function outcomeOf(error) {
 function consoleBody(req) {
   return req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
 }
+
+router.get('/clients/activity', noStore, protect, rateLimiters.developerConsoleRead, async (req, res) => {
+  try {
+    const data = await readActivity(req.user.id, req.query);
+    if (!data) return res.status(503).json({ error: 'activity_unavailable' });
+    return res.json(data);
+  } catch (error) {
+    return sendConsoleError(req, res, error, 'activity');
+  }
+});
 
 router.get('/clients', noStore, protect, rateLimiters.developerConsoleRead, async (req, res) => {
   try {

@@ -689,3 +689,61 @@ describe('registration is unchanged', () => {
     }
   });
 });
+
+describe('owner-scoped SSO response metrics', () => {
+  const path = '/api/developer/sso/clients/activity';
+  const client = 'sso_owner_dev';
+  const { flush } = require('../../src/services/ssoDeveloperActivity');
+  const { decideConsent } = require('../../src/services/oauthService');
+  const activity = (params) => request(server).get(path).set('Authorization', signedIn()).query(params);
+
+  it('requires a login and returns no data when collection is off', async () => {
+    const response = await request(server).get(path);
+    assert.equal(response.status, 401);
+    assert.equal(response.headers['cache-control'], 'no-store');
+    assert.equal((await activity({ client_id: client })).status, 503);
+    assert.equal((await activity({ client_id: client, request_id: 'invalid' })).status, 400);
+    assert.equal((await activity({ client_id: [client, client] })).status, 400);
+  });
+
+  it('records successful consent initiation, exchange, identity, denied scope and authenticated errors only', async t => {
+    process.env.SSO_DEVELOPER_ACTIVITY = 'on';
+    t.after(async () => { await flush(); delete process.env.SSO_DEVELOPER_ACTIVITY; });
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const state = crypto.randomBytes(24).toString('hex');
+    const start = await request(server).get('/oauth/authorize').query({
+      client_id: client, redirect_uri: OWN_REDIRECT, state, response_type: 'code', scope: 'sso:identity',
+      code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
+    });
+    assert.equal(start.status, 302);
+    const requestId = new URL(start.headers.location).searchParams.get('request');
+    const initiatorNonce = start.headers['set-cookie'][0].split(';')[0].split('=')[1];
+    const redirect = await decideConsent(OWNER, requestId, true, { kind: 'user_jwt', initiatorNonce });
+    const code = new URL(redirect).searchParams.get('code');
+    const token = await request(server).post('/oauth/token').send({
+      client_id: client, client_secret: SECRETS.own, grant_type: 'authorization_code', code,
+      code_verifier: verifier, redirect_uri: OWN_REDIRECT,
+    });
+    assert.equal(token.status, 200);
+    const bearer = 'Bearer ' + token.body.access_token;
+    const ok = await request(server).get('/partner/sso/me').set('Authorization', bearer);
+    assert.equal(ok.status, 200);
+    const denied = await request(server).get('/partner/sso/status').set('Authorization', bearer);
+    assert.equal(denied.status, 403);
+    const fail = await request(server).post('/oauth/token').set('X-Request-Id', 'claimed-id')
+      .send({ client_id: client, client_secret: SECRETS.own, grant_type: 'unsupported' });
+    assert.equal(fail.status, 400);
+    await request(server).post('/oauth/token').send({ client_id: client, client_secret: 'unverified' });
+    await request(server).get('/partner/sso/me').query({ client_id: client });
+    await flush();
+    const persisted = prisma.rawStatements.find(r => r.sql.includes('INSERT INTO "SsoDeveloperActivity"'));
+    const rows = JSON.parse(persisted.values[0]);
+    assert.deepEqual(rows.map(r => r.id), [start, token, ok, denied, fail].map(r => r.headers['x-request-id']));
+    assert.deepEqual(rows.map(r => r.status), [302, 200, 200, 403, 400]);
+    assert.ok(rows.every(r => r.ms >= 0 && r.client === client));
+    assertNoSecretMaterial(rows);
+    for (const forbidden of [OWNER.email, OWNER.id, state, verifier, code, token.body.access_token, 'claimed-id']) {
+      assert.ok(!JSON.stringify(rows).includes(forbidden));
+    }
+  });
+});

@@ -186,7 +186,8 @@ app.use('/data-pack', express.static(path.join(__dirname, '../public/data-pack')
 // /api/oauth/*) and neither has a path-less `router.use`, so mounting them first changes nothing
 // else. test/unit/appMountOrder.test.js loads this file to keep it that way.
 app.use('/api/sso', ssoRoutes);
-app.use('/', oauthRoutes);
+const { observe: observeSso } = require('./services/ssoDeveloperActivity');
+app.use('/', observeSso, oauthRoutes);
 app.use('/api/ops', opsAdminRoutes);
 app.use('/api/campaigns', campaignRoutes);
 app.use('/api/go', goRoutes);
@@ -230,8 +231,8 @@ app.use('/api/demands', demandRoutes);
 app.use('/api/life-context', lifeContextRoutes);
 app.use('/mcp', mcpRoutes);
 const partnerSsoRoutes = require('./routes/partnerTgeRoutes');
-app.use('/partner/sso', partnerSsoRoutes);
-app.use('/partner/tge', partnerSsoRoutes);
+app.use('/partner/sso', observeSso, partnerSsoRoutes);
+app.use('/partner/tge', observeSso, partnerSsoRoutes);
 // DDC NFT Metadata API - 需要后端权限控制
 app.use('/metadata/ddcnft', ddcNFTMetadataRoutes);
 

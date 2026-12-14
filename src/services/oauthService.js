@@ -606,6 +606,7 @@ async function startAuthorization(req, query, res) {
       },
     });
     await bindWalletOpen(prisma, client, row, query.wallet_open_id);
+    if (partner) req.activityClientId = row.clientId;
   } catch (error) {
     if (error instanceof OAuthError) markRedirectable(error, { redirectUri, state, iss });
     throw error;
