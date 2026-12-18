@@ -1,0 +1,13 @@
+[Service]
+ExecStart=/usr/bin/python3 -IB /opt/ddc/wallet-journey/ops_report.py
+User=www-data
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+LimitCORE=0
+MemoryMax=80M

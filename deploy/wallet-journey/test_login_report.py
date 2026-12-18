@@ -71,3 +71,25 @@ class ReportTests(unittest.TestCase):
             ('provider_return_callback_received', 503), ('wallet_ready', 650)]), receipt=T+660)
         r, = rows([line, line])
         self.assertEqual(r['phaseMedians'], {'authReply':[1,500], 'hidden':[1,150]})
+
+class PublicReport(unittest.TestCase):
+    def test_rollups(self):
+        day = report.PublicDay(T)
+        for i in range(20):
+            day.add(T + (i>0)*report.HOUR, 'web', 'google', 'success',
+                    {'authReply': i*10, 'hidden': 20, 'secret': 1})
+        for key in ('cancelled','pending','noTerminal','incomplete','timedOut','failed'):
+            day.add(T, 'android', 'email_otp', key, {})
+        result = day.export()
+        self.assertNotIn('hidden',str(result))
+        self.assertNotIn('secret',str(result))
+        groups = {(r['platform'],r['channel']): r for r in result['groups']}
+        allrow = groups['all','all']
+        self.assertEqual(allrow['funnel']['attempts'],26)
+        self.assertEqual(allrow['funnel']['incomplete'],2)
+        self.assertEqual(allrow['timings']['authReply']['p50Ms'],95)
+        self.assertEqual(allrow['timings']['authReply']['p90Ms'],170)
+        self.assertNotIn('p90Ms',allrow['hours'][1]['timings']['authReply'])
+        self.assertEqual(allrow['hours'][2]['funnel'],{})
+        self.assertEqual(groups['android','all']['funnel']['attempts'],6)
+        self.assertEqual(groups['all','google']['funnel']['attempts'],20)

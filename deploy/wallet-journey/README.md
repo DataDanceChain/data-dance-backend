@@ -168,3 +168,6 @@ pending, timeout, cancellation, failure, redirect, Wallet and conflicting
 signals. Details contain an allowlisted phase/reason, last observed stage
 and background observation. Missing telemetry cannot prove user cancellation,
 provider failure, app termination or a network outage.
+
+### Operations login report
+Install login_report.py, summarize.py, ops_report.py and a reviewed Wallet release list in /opt/ddc/wallet-journey. Use the matching frontend experience.py timer. Install ddc-ops-report.socket and its service, enable the socket, and include ops-report.nginx only in the production admin virtual host. One protected read per report request checks the bearer using the existing ops middleware on loopback. Require an explicit verified admin role and reject demo, invalid or expired sessions. The server returns only the latest 24 hourly aggregates. Do not expose the report directory. Revert the admin route and disable the socket before reverting the timer.

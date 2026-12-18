@@ -95,7 +95,7 @@ PAIRS = (
 )
 
 
-def reduce(state, reasons, start, end, asof, bucket, filters):
+def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
     groups = defaultdict(Counter)
     details = defaultdict(Counter)
     waits = defaultdict(list)
@@ -121,15 +121,31 @@ def reduce(state, reasons, start, end, asof, bucket, filters):
         elif not term:
             status = 'noTerminal' if asof - receipt >= m.WAIT else 'pending'
         groups[key][status] += 1
+        measurements = {}
+        def sample(label, left, right):
+            a, b = events.get(left), events.get(right)
+            if a and b and not a[2] and not b[2] and at <= a[0][0] <= b[0][0] <= at + m.WAIT:
+                measurements[label] = b[0][0] - a[0][0]
+        if status != 'invalid':
+            sample('otpSend', 'otp_send_start', 'otp_send_done')
+            sample('otpVerify', 'otp_verify_start', 'otp_verify_done')
         if status in ('success', 'redirectSuccess'):
             for label, left, right in PAIRS:
                 a, b = events.get(left), events.get(right)
                 if a and b and not a[2] and not b[2] and at <= a[0][0] <= b[0][0] <= events[term][0][0]:
-                    phases[key][label].append(b[0][0] - a[0][0])
+                    measurements[label] = b[0][0] - a[0][0]
         if status == 'success':
+            sample('login', 'login_action', term)
+            sample('providerToReady', 'provider_return', term)
             wait = m.observed_wait(events, channel, term)
             if wait is not None:
                 waits[key].append(wait)
+                measurements['observed'] = wait
+        for label, _, _ in PAIRS:
+            if label in measurements:
+                phases[key][label].append(measurements[label])
+        if public is not None:
+            public.add(receipt, platform, channel, status, measurements)
         if status in ('failed', 'timedOut', 'cancelled', 'incomplete', 'noTerminal'):
             codes = reasons.get((flow, term, events[term][0][0]), set()) if term else set()
             code = next(iter(codes)) if len(codes) == 1 else 'unknown'
@@ -181,3 +197,52 @@ if __name__ == '__main__':
         main()
     except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError, subprocess.SubprocessError):
         sys.exit('Unavailable or invalid login evidence. No report generated.')
+
+# The public snapshot never receives a release, identifier, reason or raw event.
+PUBLIC_COUNTS = dict(success='walletReady', redirectSuccess='redirect', failed='failed',
+                     incomplete='interrupted', cancelled='cancelled', timedOut='timedOut',
+                     pending='pending', noTerminal='noTerminal', invalid='invalid')
+PUBLIC_TIMINGS = {'login','observed','providerToReady','otpSend','otpVerify',
+                  'authFrame','authReply','sessionFetch','nativeSetup','account','profile'}
+
+
+class PublicDay:
+    def __init__(self, start):
+        self.start = start
+        self.cells = defaultdict(lambda: (Counter(), defaultdict(list)))
+
+    def add(self, receipt, platform, channel, status, measurements):
+        if platform not in m.PLATFORMS or not self.start <= receipt < self.start + 24 * HOUR:
+            return
+        if channel not in m.CHANNELS:
+            channel = 'unknown'
+        for device in ('all', platform):
+            for method in ('all', channel):
+                for slot in (-1, (receipt - self.start) // HOUR):
+                    counts, times = self.cells[device, method, slot]
+                    counts['attempts'] += 1
+                    counts[PUBLIC_COUNTS[status]] += 1
+                    for label, ms in measurements.items():
+                        if label in PUBLIC_TIMINGS:
+                            times[label].append(ms)
+
+    def summary(self, platform, channel, slot):
+        counts, times = self.cells.get((platform, channel, slot), ({}, {}))
+        funnel = {}
+        if counts:
+            funnel = {key: counts[key] for key in ['attempts', *PUBLIC_COUNTS.values()]}
+            funnel['incomplete'] = funnel['interrupted'] + funnel['noTerminal']
+        timings = {}
+        for key, values in times.items():
+            n = len(values)
+            timings[key] = dict(n=n, p50Ms=round(statistics.median(values)),
+                                minMs=min(values), maxMs=max(values))
+            if n >= 20:
+                timings[key]['p90Ms'] = sorted(values)[math.ceil(n * .9) - 1]
+        return dict(timings=timings, funnel=funnel)
+
+    def export(self):
+        return dict(groups=[dict(platform=p, channel=c, **self.summary(p,c,-1),
+                            hours=[dict(start=(self.start + h * HOUR)//1000,
+                                        **self.summary(p,c,h)) for h in range(24)])
+                            for p,c,s in sorted(self.cells) if s == -1])

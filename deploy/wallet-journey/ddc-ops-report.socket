@@ -1,0 +1,7 @@
+[Socket]
+ListenStream=/run/ddc-ops-report.sock
+SocketMode=0660
+SocketGroup=www-data
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
