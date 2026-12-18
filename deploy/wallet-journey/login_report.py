@@ -1,0 +1,183 @@
+"""Private login report. Read timestamped collector logs on the host, emit aggregates only."""
+import argparse
+from collections import Counter, defaultdict
+import json
+import math
+import os
+import re
+import statistics
+import subprocess
+import sys
+
+import summarize as m
+
+HOUR = 3600000
+BASE = 'ddc-journey-collector-v86'
+REASONS = {'cancelled', 'timeout', 'connection', 'incomplete', 'provider', 'identity', 'account',
+           'unexpected', 'invalidEmail', 'invalidCode', 'unavailable', 'rateLimit', 'offline'}
+PHASES = {'provider', 'identity', 'account', 'return', 'otp_send', 'otp_verify'}
+
+
+# Native bridge checkpoints may be stamped in the same millisecond.
+ORDER = {name: i for i, name in enumerate((
+    'login_action', 'provider_start', 'otp_send_start', 'otp_send_done', 'otp_verify_start',
+    'otp_verify_done', 'native_sdk_start', 'native_connect_start', 'native_connect_return',
+    'native_identity_ready', 'provider_return', 'login_account_request_start',
+    'login_account_response', 'account_ready'))}
+
+
+def logs(start, end):
+    names = subprocess.check_output(['docker', 'ps', '-a', '--filter', 'name=' + BASE,
+                                     '--format', '{{.Names}}'], text=True).splitlines()
+    if BASE not in names:
+        raise RuntimeError('collector missing')
+    for name in reversed(names):
+        if not re.fullmatch(BASE + r'(-pre[0-9a-f]{3,40})?', name):
+            continue
+        cmd = ['docker', 'logs', '--timestamps', '--since', str(start // 1000),
+               '--until', str(end // 1000 + 1), name]
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+            yield from proc.stdout
+        if proc.returncode:
+            raise RuntimeError('collector read failed')
+
+
+def read(lines, start, asof, versions):
+    state = m.Journeys(versions)
+    reasons = defaultdict(set)
+    window = m.WINDOW
+    try:
+        m.WINDOW = asof - start + m.WAIT
+        for line in lines:
+            if len(line) > m.MAX_LINE:
+                if b'wallet_journey_timing' in line or b'wallet_provider_return_timing' in line:
+                    raise RuntimeError('oversized timing record')
+                continue
+            try:
+                received = m.parse_date(line.split(b' ', 1)[0].decode('ascii'))
+            except (ValueError, OverflowError, OSError):
+                continue
+            if not start - m.WAIT <= received <= asof:
+                continue
+            state.evidence(line, asof)
+            if b'loginFailures' not in line:
+                continue
+            row = json.loads(line.partition(b' ')[2])
+            if row.get('event', row.get('message')) != 'wallet_journey_timing':
+                continue
+            for item in row.get('loginFailures', []):
+                key = item['flow'], item['stage'], item['at']
+                event = state.flows.get(key[0], {}).get(key[1])
+                if (event and event[0][0] == key[2] and item.get('phase') in PHASES
+                        and item.get('reason') in REASONS):
+                    reasons[key].add(item['phase'] + '/' + item['reason'])
+    finally:
+        m.WINDOW = window
+    if state.dropped or state.first_log is None:
+        raise RuntimeError('collector empty or over capacity')
+    return state, reasons
+
+
+def dimension(events, index):
+    values = {x[index] for x, _, duplicate in events.values() if not duplicate} - {'unknown'}
+    return 'mixed' if len(values) > 1 else next(iter(values), 'unknown')
+
+
+# Intervals are not additive. A hidden interval can overlap any phase.
+PAIRS = (
+    ('authFrame', 'provider_return_frame_start', 'provider_return_frame_ready'),
+    ('authReply', 'provider_return_dispatch_sent', 'provider_return_callback_received'),
+    ('sessionFetch', 'provider_return_session_fetch_start', 'provider_return_session_fetch_end'),
+    ('hidden', 'provider_return_page_hidden', 'provider_return_page_visible'),
+    ('nativeSetup', 'native_sdk_start', 'native_connect_start'),
+    ('account', 'login_account_request_start', 'login_account_response'),
+    ('profile', 'login_account_response', 'account_ready'),
+)
+
+
+def reduce(state, reasons, start, end, asof, bucket, filters):
+    groups = defaultdict(Counter)
+    details = defaultdict(Counter)
+    waits = defaultdict(list)
+    phases = defaultdict(lambda: defaultdict(list))
+    for flow, events in state.flows.items():
+        if 'login_action' not in events or 'open_tap' in events:
+            continue
+        (at, platform, *_), receipt, ambiguous = events['login_action']
+        if not start <= receipt < end:
+            continue
+        channel, release = dimension(events, 2), dimension(events, 4)
+        if any(selected and value not in selected for selected, value in
+               zip(filters, (platform, channel, release))):
+            continue
+        key = (start + (receipt - start) // bucket * bucket, platform, channel, release)
+        finals = [k for k in m.TERMINALS['login'] if k in events]
+        term = finals[0] if finals else None
+        status = m.TERMINALS['login'].get(term)
+        if (ambiguous or 'mixed' in (channel, release) or len(finals) > 1
+                or any(x[0][1] != platform for x in events.values())
+                or term and (events[term][2] or not at <= events[term][0][0] <= at + m.WAIT)):
+            status = 'invalid'
+        elif not term:
+            status = 'noTerminal' if asof - receipt >= m.WAIT else 'pending'
+        groups[key][status] += 1
+        if status in ('success', 'redirectSuccess'):
+            for label, left, right in PAIRS:
+                a, b = events.get(left), events.get(right)
+                if a and b and not a[2] and not b[2] and at <= a[0][0] <= b[0][0] <= events[term][0][0]:
+                    phases[key][label].append(b[0][0] - a[0][0])
+        if status == 'success':
+            wait = m.observed_wait(events, channel, term)
+            if wait is not None:
+                waits[key].append(wait)
+        if status in ('failed', 'timedOut', 'cancelled', 'incomplete', 'noTerminal'):
+            codes = reasons.get((flow, term, events[term][0][0]), set()) if term else set()
+            code = next(iter(codes)) if len(codes) == 1 else 'unknown'
+            valid = [s for s, (x, _, dup) in events.items() if not dup and at <= x[0] <= at + m.WAIT
+                     and s not in ('login_start', 'login_backgrounded', term)]
+            last = max(valid, key=lambda s: (events[s][0][0], ORDER.get(s, 2), s))
+            bg = 'backgroundSeen' if 'login_backgrounded' in events else 'notObserved'
+            details[key][status, code, last, bg] += 1
+    rows = []
+    for key, counts in sorted(groups.items()):
+        time, platform, channel, release = key
+        values = sorted(waits[key])
+        rows.append(dict(start=m.date(time), end=m.date(min(time + bucket, end)), platform=platform,
+                         channel=channel, release=release, attempts=sum(counts.values()), counts=counts,
+                         samples=len(values), p50Ms=statistics.median(values) if values else None,
+                         p90Ms=values[math.ceil(.9 * len(values)) - 1] if len(values) >= 20 else None,
+                         phaseMedians={label: [len(items), statistics.median(items)]
+                                       for label, items in phases[key].items()},
+                         details=[[*k, n] for k, n in sorted(details[key].items())]))
+    return dict(start=m.date(start), end=m.date(end), asOf=m.date(asof),
+                firstLog=m.date(state.first_log), partial=state.first_log > start,
+                invalidEvents=state.invalid_rows, rows=rows)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--start', required=True, type=m.parse_date)
+    parser.add_argument('--end', required=True, type=m.parse_date)
+    parser.add_argument('--as-of', type=m.parse_date, default=m.clock())
+    parser.add_argument('--hours', type=int, default=24)
+    parser.add_argument('--platform', action='append', choices=m.PLATFORMS)
+    parser.add_argument('--channel', action='append', choices=m.CHANNELS)
+    parser.add_argument('--release', action='append')
+    parser.add_argument('--docker', action='store_true')
+    args = parser.parse_args()
+    versions = set(os.environ.get('DDC_JOURNEY_RELEASES', '').split())
+    if (not args.start < args.end <= args.as_of <= m.clock() or args.hours < 1
+            or len(versions) > 500 or any(not m.RELEASE.fullmatch(v) for v in versions)
+            or set(args.release or []) - versions - {'unknown', 'unrecognized', 'mixed'}):
+        parser.error('invalid time window or unregistered release')
+    lines = logs(args.start - m.WAIT, args.as_of) if args.docker else sys.stdin.buffer
+    state, reasons = read(lines, args.start, args.as_of, versions)
+    print(json.dumps(reduce(state, reasons, args.start, args.end, args.as_of, args.hours * HOUR,
+                            (args.platform, args.channel, args.release)), separators=(',', ':')))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError, subprocess.SubprocessError):
+        sys.exit('Unavailable or invalid login evidence. No report generated.')

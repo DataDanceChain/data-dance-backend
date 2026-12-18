@@ -1,0 +1,73 @@
+import json
+import unittest
+import login_report as report
+import summarize as m
+from test_summarize import event, T, RELEASE
+
+NEXT = 'b' * 40
+
+
+def record(*events, reasons=None, receipt=T):
+    payload = {'event': 'wallet_journey_timing', 'events': events,
+               'loginFailures': reasons or [], 'private': 'not-for-report'}
+    return (m.date(receipt) + ' ' + json.dumps(payload)).encode()
+
+
+def rows(lines, filters=(None, None, None), asof=T + m.WAIT):
+    state, reasons = report.read(lines, T, asof, [RELEASE, NEXT])
+    result = report.reduce(state, reasons, T, asof, asof, report.HOUR, filters)
+    dumped = json.dumps(result)
+    assert 'not-for-report' not in dumped and 'b7bfeaf4-' not in dumped
+    return result['rows']
+
+
+class ReportTests(unittest.TestCase):
+    def test_same_clock_and_no_terminal(self):
+        line = record(*(event(1, s) for s in ('native_connect_return', 'native_connect_start',
+                      'login_backgrounded', 'provider_start', 'login_action', 'native_sdk_start')))
+        r, = rows([line, line])
+        self.assertEqual(r['attempts'], 1)
+        self.assertEqual(r['details'], [['noTerminal', 'unknown', 'native_connect_return', 'backgroundSeen', 1]])
+        self.assertEqual(rows([line], asof=T + m.WAIT - 1)[0]['counts'], {'pending': 1})
+        later = record(event(1, 'wallet_ready', T+100), receipt=T+200)
+        self.assertEqual(rows([later, line])[0]['counts'], {'success': 1})
+
+    def test_error_categories(self):
+        lines = []
+        for n, (stage, phase, reason) in enumerate([
+                ('login_incomplete', 'return', 'incomplete'), ('login_timeout', 'account', 'timeout'),
+                ('login_cancelled', 'provider', 'cancelled'), ('login_failed', 'otp_verify', 'invalidCode'),
+                ('login_failed', 'account', 'not-for-report')]):
+            last = event(n, stage, T+5)
+            lines.append(record(event(n, 'login_action'), last, reasons=[dict(last, reason=reason, phase=phase)]))
+        r, = rows(lines)
+        self.assertEqual(r['counts'], {'incomplete': 1, 'timedOut': 1, 'cancelled': 1, 'failed': 2})
+        self.assertEqual({d[1] for d in r['details']},
+                         {'return/incomplete','unknown','account/timeout','provider/cancelled','otp_verify/invalidCode'})
+
+    def test_independent_dimensions_and_exact_wait(self):
+        lines = [record(event(1, 'login_action')), record(event(2, 'login_action', release='f'*40))]
+        for n, release in enumerate([RELEASE, NEXT], 3):
+            lines.append(record(*(event(n, stage, T+dt, release=release, channel='email_otp')
+                                  for stage, dt in [('login_action',0), ('otp_send_start',1),
+                                  ('otp_send_done',101), ('otp_verify_start',9000), ('wallet_ready',9300)]),
+                                receipt=T+9300))
+        self.assertEqual(sum(r['attempts'] for r in rows(lines)), 4)
+        r, = rows(lines, (['web'], ['email_otp'], [NEXT]))
+        self.assertEqual((r['release'],r['p50Ms'],r['p90Ms']), (NEXT,400,None))
+        self.assertFalse(rows(lines, (['ios'],None,None)))
+
+    def test_boundaries_and_invalid(self):
+        lines = [record(event(1, 'login_action', release=NEXT), event(1,'wallet_ready', release=RELEASE)),
+                 record(event(2, 'login_action'), event(2,'login_failed'), event(2,'wallet_ready')),
+                 record(event(3, 'login_action', T+report.HOUR), receipt=T+report.HOUR)]
+        self.assertEqual([r['counts'] for r in rows(lines, asof=T+report.HOUR)], [{'invalid':1},{'invalid':1}])
+        self.assertEqual(rows(lines, asof=T+report.HOUR+10)[-1]['counts'], {'pending':1})
+
+    def test_hidden_overlap_is_separate_from_callback(self):
+        line = record(*(event(3, stage, T+ms) for stage, ms in [
+            ('login_action', 0), ('provider_return_dispatch_sent', 3),
+            ('provider_return_page_hidden', 100), ('provider_return_page_visible', 250),
+            ('provider_return_callback_received', 503), ('wallet_ready', 650)]), receipt=T+660)
+        r, = rows([line, line])
+        self.assertEqual(r['phaseMedians'], {'authReply':[1,500], 'hidden':[1,150]})

@@ -136,3 +136,35 @@ timestamped collector streams on stdin. No container is opened by this mode.
 ```sh
 python3 -I deploy/wallet-journey/summarize.py --stdin < collector.jsonl
 ```
+
+## Private login comparisons
+
+Run on the collector host with its existing read-only Docker access. Keep the
+output private. No changes to the running collector, database or Status page.
+Set DDC_JOURNEY_RELEASES to space-separated trusted Wallet commit SHAs. An
+unregistered label is grouped as unrecognized, a missing one as unknown.
+Use timezone-aware ISO timestamps. The end is exclusive.
+
+```sh
+umask 077
+python3 -B login_report.py --docker --start 2026-12-16T12:45:00+08:00 \
+  --end 2026-12-18T12:45:00+08:00 --as-of 2026-12-18T13:05:00+08:00 \
+  --hours 24 > report.json
+python3 -B login_view.py < report.json > report.html
+python3 -B -m unittest test_login_report test_summarize
+```
+
+Without --docker, pipe Docker timestamped records to stdin. Use --platform,
+--channel and --release together to restrict cohorts. Repeat a flag to select
+several values. The offline HTML filters show adjacent builds separately.
+Each row uses its own attempt count, observed wait median and nearest-rank
+P90 (20+ timed samples). Never average those percentiles across rows.
+Review partial, firstLog and invalidEvents before making comparisons.
+
+Set --hours 1 for hourly groups. Set --as-of to the end to reproduce a snapshot
+or allow 20 extra minutes for late outcomes. Results count login_action once
+per flow and distinguish explicit incomplete, no terminal after 20 minutes,
+pending, timeout, cancellation, failure, redirect, Wallet and conflicting
+signals. Details contain an allowlisted phase/reason, last observed stage
+and background observation. Missing telemetry cannot prove user cancellation,
+provider failure, app termination or a network outage.
