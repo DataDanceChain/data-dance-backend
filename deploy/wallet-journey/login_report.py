@@ -100,6 +100,7 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
     details = defaultdict(Counter)
     waits = defaultdict(list)
     phases = defaultdict(lambda: defaultdict(list))
+    breakdown = defaultdict(Counter)
     for flow, events in state.flows.items():
         if 'login_action' not in events or 'open_tap' in events:
             continue
@@ -144,22 +145,38 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
         for label, _, _ in PAIRS:
             if label in measurements:
                 phases[key][label].append(measurements[label])
-        if public is not None:
-            public.add(receipt, platform, channel, status, measurements)
+        flags = []
         if status in ('failed', 'timedOut', 'cancelled', 'incomplete', 'noTerminal'):
             codes = reasons.get((flow, term, events[term][0][0]), set()) if term else set()
             code = next(iter(codes)) if len(codes) == 1 else 'unknown'
-            valid = [s for s, (x, _, dup) in events.items() if not dup and at <= x[0] <= at + m.WAIT
+            valid = [s for s, (x, _, dup) in events.items() if not dup and at <= x[0] <= (events[term][0][0] if term else at + m.WAIT)
                      and s not in ('login_start', 'login_backgrounded', term)]
             last = max(valid, key=lambda s: (events[s][0][0], ORDER.get(s, 2), s))
             bg = 'backgroundSeen' if 'login_backgrounded' in events else 'notObserved'
             details[key][status, code, last, bg] += 1
+            if status == 'timedOut' and channel == 'email_otp':
+                # Older clients have no phase. Do not infer one from elapsed time.
+                phase = {'otp_send/timeout': 'sendTimeout', 'otp_verify/timeout': 'verifyTimeout'}.get(code)
+                flags.append(phase or 'otherOtpTimeout')
+            if status == 'noTerminal' and platform in ('ios', 'android'):
+                if last == 'native_connect_start':
+                    flags.append('nativeAwaitReturn')
+                elif last in ('native_connect_return', 'native_identity_ready', 'provider_return',
+                              'login_account_request_start', 'login_account_response', 'account_ready'):
+                    flags.append('nativeAfterReturn')
+                else:
+                    flags.append('nativeOtherMissing')
+        if channel == 'unknown' and status == 'failed':
+            flags.append('unknownChannelFailure')
+        breakdown[key].update(flags)
+        if public is not None:
+            public.add(receipt, platform, channel, status, measurements, flags)
     rows = []
     for key, counts in sorted(groups.items()):
         time, platform, channel, release = key
         values = sorted(waits[key])
         rows.append(dict(start=m.date(time), end=m.date(min(time + bucket, end)), platform=platform,
-                         channel=channel, release=release, attempts=sum(counts.values()), counts=counts,
+                         channel=channel, release=release, breakdown=breakdown[key], attempts=sum(counts.values()), counts=counts,
                          samples=len(values), p50Ms=statistics.median(values) if values else None,
                          p90Ms=values[math.ceil(.9 * len(values)) - 1] if len(values) >= 20 else None,
                          phaseMedians={label: [len(items), statistics.median(items)]
@@ -202,6 +219,9 @@ if __name__ == '__main__':
 PUBLIC_COUNTS = dict(success='walletReady', redirectSuccess='redirect', failed='failed',
                      incomplete='interrupted', cancelled='cancelled', timedOut='timedOut',
                      pending='pending', noTerminal='noTerminal', invalid='invalid')
+# Subsets of existing outcomes, never additional attempts or raw diagnostics.
+BREAKDOWN = ('sendTimeout', 'verifyTimeout', 'otherOtpTimeout', 'nativeAwaitReturn',
+             'nativeAfterReturn', 'nativeOtherMissing', 'unknownChannelFailure')
 PUBLIC_TIMINGS = {'login','observed','providerToReady','otpSend','otpVerify',
                   'authFrame','authReply','sessionFetch','nativeSetup','account','profile'}
 
@@ -211,7 +231,7 @@ class PublicDay:
         self.start = start
         self.cells = defaultdict(lambda: (Counter(), defaultdict(list)))
 
-    def add(self, receipt, platform, channel, status, measurements):
+    def add(self, receipt, platform, channel, status, measurements, flags=()):
         if platform not in m.PLATFORMS or not self.start <= receipt < self.start + 24 * HOUR:
             return
         if channel not in m.CHANNELS:
@@ -222,6 +242,7 @@ class PublicDay:
                     counts, times = self.cells[device, method, slot]
                     counts['attempts'] += 1
                     counts[PUBLIC_COUNTS[status]] += 1
+                    counts.update(k for k in flags if k in BREAKDOWN)
                     for label, ms in measurements.items():
                         if label in PUBLIC_TIMINGS:
                             times[label].append(ms)
@@ -230,7 +251,7 @@ class PublicDay:
         counts, times = self.cells.get((platform, channel, slot), ({}, {}))
         funnel = {}
         if counts:
-            funnel = {key: counts[key] for key in ['attempts', *PUBLIC_COUNTS.values()]}
+            funnel = {key: counts[key] for key in ['attempts', *PUBLIC_COUNTS.values(), *BREAKDOWN]}
             funnel['incomplete'] = funnel['interrupted'] + funnel['noTerminal']
         timings = {}
         for key, values in times.items():

@@ -171,3 +171,19 @@ provider failure, app termination or a network outage.
 
 ### Operations login report
 Install login_report.py, summarize.py, ops_report.py and a reviewed Wallet release list in /opt/ddc/wallet-journey. Use the matching frontend experience.py timer. Install ddc-ops-report.socket and its service, enable the socket, and include ops-report.nginx only in the production admin virtual host. One protected read per report request checks the bearer using the existing ops middleware on loopback. Require an explicit verified admin role and reject demo, invalid or expired sessions. The server returns only the latest 24 hourly aggregates. Do not expose the report directory. Revert the admin route and disable the socket before reverting the timer.
+
+### Sign-in diagnostic subsets
+
+The private report adds optional row-level `breakdown` counts. The Status reader
+uses the same counters in each 24-hour and hourly group. Never add them to
+attempts or outcomes. Older snapshots without these fields have no breakdown.
+
+- `sendTimeout`, `verifyTimeout` and `otherOtpTimeout` partition email OTP
+  timeouts by explicit phase. The last includes missing or conflicting evidence.
+  Request durations include error responses. They do not measure inbox delivery.
+- `nativeAwaitReturn` means the last checkpoint was native_connect_start.
+  `nativeAfterReturn` means a return or a downstream identity/account checkpoint
+  was observed. `nativeOtherMissing` covers the other native attempts without
+  an end record after 20 minutes. None of these proves abandonment or a provider fault.
+- `unknownChannelFailure` is a subset of failures without a reported method.
+  Do not assign those attempts to a provider based on the platform.

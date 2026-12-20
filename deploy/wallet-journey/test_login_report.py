@@ -93,3 +93,31 @@ class PublicReport(unittest.TestCase):
         self.assertEqual(allrow['hours'][2]['funnel'],{})
         self.assertEqual(groups['android','all']['funnel']['attempts'],6)
         self.assertEqual(groups['all','google']['funnel']['attempts'],20)
+
+class LoginBreakdown(unittest.TestCase):
+    def test_outcomes_are_subsets_and_legacy_is_not_inferred(self):
+        events = []
+        for i, (end, phase) in enumerate([
+            ('login_timeout','otp_send'), ('login_timeout','otp_verify'),
+            ('login_timeout',None), ('native_connect_start',None),
+            ('native_connect_return',None), ('provider_start',None),
+            ('login_failed',None), ('wallet_ready',None)]):
+            kw = dict(platform='ios' if i == 6 else 'android',
+                      channel='email_otp' if i < 3 else 'unknown')
+            last = event(i,end,T+1,**kw)
+            line = record(event(i,'login_action',T,**kw),last,
+                          reasons=[dict(last,phase=phase,reason='timeout')] if phase else [])
+            events.extend([line,line])
+        state,reasons = report.read(events,T,T+m.WAIT,[RELEASE])
+        public = report.PublicDay(T)
+        private = report.reduce(state,reasons,T,T+m.WAIT,T+m.WAIT,report.HOUR,
+                                (None,None,None),public)
+        counts = public.summary('all','all',-1)['funnel']
+        self.assertEqual(counts['attempts'],8)
+        self.assertEqual(counts['timedOut'],3)
+        self.assertEqual(counts['noTerminal'],3)
+        for key in report.BREAKDOWN:
+            self.assertEqual(counts[key],1,key)
+            self.assertEqual(sum(row['breakdown'][key] for row in private['rows']),1)
+        self.assertEqual(public.summary('ios','unknown',0)['funnel']['unknownChannelFailure'],1)
+        self.assertNotIn('otp_send/timeout',str(public.export()))
