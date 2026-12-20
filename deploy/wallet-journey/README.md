@@ -187,3 +187,25 @@ attempts or outcomes. Older snapshots without these fields have no breakdown.
   an end record after 20 minutes. None of these proves abandonment or a provider fault.
 - `unknownChannelFailure` is a subset of failures without a reported method.
   Do not assign those attempts to a provider based on the platform.
+
+### Native sign-in checkpoints in the protected operations report
+
+Only the admin snapshot includes per-row `stageStats` (checkpoint → [flows,
+median milliseconds since login_action]) and `traces` (status, allowlisted
+reason, ordered [checkpoint, elapsed milliseconds] pairs). Each flow is one
+attempt, not a unique user. At most three recent valid attempts per cohort,
+100 across the report. No flow IDs or absolute event times are exposed.
+Offsets include interaction. Do not add them to observed loading time.
+
+Native-only events need the 40-character release. `native_tab_created`
+indicates native tab creation, not provider content rendering.
+`native_callback_received` marks the inbound callback before SDK resolution.
+`native_foreground` and `native_restart_seen` are lifecycle observations only.
+A restart does not prove process death, cancellation or login failure.
+Exact replay retains the earliest receipt and contributes once. Conflicting
+events are not trusted for elapsed-time measurement. The collection window
+is 20 minutes. Old builds do not have these markers.
+
+Deploy the reader and monitor before enabling new collector stages. Check
+that the active standalone collector uses the updated route and accepts a
+native diagnostic batch without accepting additional arbitrary fields.

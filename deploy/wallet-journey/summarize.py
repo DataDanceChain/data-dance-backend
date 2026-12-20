@@ -103,7 +103,8 @@ TERMINALS = {
     'planetHandoff': {'planet_assets_ready': 'success', 'planet_invite_ready': 'success',
                       'open_failed': 'failed'},
 }
-STAGES = ({p for pair in LOGIN + PLANET for p in pair} |
+LIFECYCLE = {'native_tab_created', 'native_callback_received', 'native_foreground', 'native_restart_seen'}
+STAGES = (LIFECYCLE | {p for pair in LOGIN + PLANET for p in pair} |
           set(TERMINALS['login']) | set(TERMINALS['planetHandoff']) | {'login_backgrounded'} | EXTRA)
 OUTCOMES = ('success', 'redirectSuccess', 'failed', 'cancelled', 'timedOut', 'incomplete', 'pending', 'invalid')
 
@@ -209,6 +210,8 @@ class Journeys:
                 isinstance(e['flow'], str) and FLOW.fullmatch(e['flow']) and
                 isinstance(e['stage'], str) and e['stage'] in STAGES and
                 isinstance(e['platform'], str) and e['platform'] in PLATFORMS and
+                (e['stage'] not in LIFECYCLE or (e['platform'] != 'web' and
+                 isinstance(e.get('release'), str) and RELEASE.fullmatch(e['release']))) and
                 type(e['at']) is int and received - WAIT <= e['at'] <= received + 120_000 and
                 all(isinstance(e[k], str) and e[k] in allowed for k, allowed in
                     [('channel', CHANNELS), ('visibility', VISIBILITY)] if k in e) and

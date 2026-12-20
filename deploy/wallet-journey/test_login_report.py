@@ -121,3 +121,42 @@ class LoginBreakdown(unittest.TestCase):
             self.assertEqual(sum(row['breakdown'][key] for row in private['rows']),1)
         self.assertEqual(public.summary('ios','unknown',0)['funnel']['unknownChannelFailure'],1)
         self.assertNotIn('otp_send/timeout',str(public.export()))
+
+class NativeLifecycle(unittest.TestCase):
+    def test_private_replay_and_late_callback(self):
+        for platform in ('android', 'ios'):
+            meta = dict(platform=platform, channel='web3auth_email', release=RELEASE)
+            steps = [('login_action',0), ('native_sdk_start',10), ('native_connect_start',20),
+                     ('native_tab_created',60), ('native_callback_received',8000),
+                     ('native_foreground',8010), ('native_connect_return',8200),
+                     ('native_identity_ready',8300), ('wallet_ready',8400)]
+            entries = [event(0,s,T+ms,**meta) for s,ms in steps]
+            first = record(*entries[:4], receipt=T+100)
+            last = record(*entries[4:], receipt=T+8500)
+            replay = record(*entries,receipt=T+9500)
+            state,reasons = report.read([last,replay,first,last],T,T+m.WAIT,[RELEASE])
+            public = report.PublicDay(T)
+            result = report.reduce(state,reasons,T,T+m.WAIT,T+m.WAIT,report.HOUR,
+                                   (None,None,None),public)
+            row, = result['rows']
+            self.assertEqual(row['counts'],{'success':1})
+            self.assertEqual(row['p50Ms'],210)
+            self.assertEqual(row['stageStats'],{k:[1,v] for k,v in steps})
+            self.assertEqual(row['traces'][0]['steps'],steps)
+            self.assertEqual(row['phaseMedians']['callbackToSdk'],[1,200])
+            self.assertEqual(row['phaseMedians']['identity'],[1,100])
+            self.assertEqual(row['phaseMedians']['tabCreation'],[1,40])
+            self.assertNotIn('b7bfeaf4-',json.dumps(result))
+            for private in ('traces','stageStats','native_callback_received','b7bfeaf4-',RELEASE):
+                self.assertNotIn(private,json.dumps(public.export()))
+
+    def test_restart_never_implies_failure_or_completion(self):
+        kw = dict(platform='android',channel='google',release=RELEASE)
+        items = [record(event(i,'login_action',**kw),event(i,'native_connect_start',T+1,**kw),
+                        event(i,'native_callback_received' if i%2 else 'native_tab_created',T+2,**kw),
+                        event(i,'native_restart_seen',T+1000+i,**kw),receipt=T+1000+i)
+                 for i in range(8)]
+        row, = rows(items, asof=T+m.WAIT+2000)
+        self.assertEqual(row['counts'],{'noTerminal':8})
+        self.assertEqual(row['breakdown'],{'nativeAfterReturn':4,'nativeAwaitReturn':4})
+        self.assertEqual([t['steps'][-1][1] for t in row['traces']],[1007,1006,1005])

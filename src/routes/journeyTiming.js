@@ -19,7 +19,9 @@ const sessionStages = new Set([
   'provider_return_lock_wait', 'provider_return_lock_acquired',
   'provider_return_decrypt_start', 'provider_return_decrypt_end',
 ]);
-const nativeStages = new Set(['native_sdk_start','native_connect_start','native_connect_return','native_identity_ready']);
+const nativeStages = new Set(['native_sdk_start','native_connect_start',
+    'native_tab_created','native_callback_received','native_foreground','native_restart_seen',
+    'native_connect_return','native_identity_ready']);
 const planetStages = new Set(['planet_assets_ready', 'planet_invite_ready']);
 const returnStages = new Set([
   ...sessionStages,

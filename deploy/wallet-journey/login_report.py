@@ -21,7 +21,8 @@ PHASES = {'provider', 'identity', 'account', 'return', 'otp_send', 'otp_verify'}
 # Native bridge checkpoints may be stamped in the same millisecond.
 ORDER = {name: i for i, name in enumerate((
     'login_action', 'provider_start', 'otp_send_start', 'otp_send_done', 'otp_verify_start',
-    'otp_verify_done', 'native_sdk_start', 'native_connect_start', 'native_connect_return',
+    'otp_verify_done', 'native_sdk_start', 'native_connect_start', 'native_tab_created',
+    'login_backgrounded', 'native_callback_received', 'native_foreground', 'native_connect_return',
     'native_identity_ready', 'provider_return', 'login_account_request_start',
     'login_account_response', 'account_ready'))}
 
@@ -90,6 +91,9 @@ PAIRS = (
     ('sessionFetch', 'provider_return_session_fetch_start', 'provider_return_session_fetch_end'),
     ('hidden', 'provider_return_page_hidden', 'provider_return_page_visible'),
     ('nativeSetup', 'native_sdk_start', 'native_connect_start'),
+    ('tabCreation', 'native_connect_start', 'native_tab_created'),
+    ('callbackToSdk', 'native_callback_received', 'native_connect_return'),
+    ('identity', 'native_connect_return', 'native_identity_ready'),
     ('account', 'login_account_request_start', 'login_account_response'),
     ('profile', 'login_account_response', 'account_ready'),
 )
@@ -101,6 +105,8 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
     waits = defaultdict(list)
     phases = defaultdict(lambda: defaultdict(list))
     breakdown = defaultdict(Counter)
+    offsets = defaultdict(lambda: defaultdict(list))
+    traces = defaultdict(list)
     for flow, events in state.flows.items():
         if 'login_action' not in events or 'open_tap' in events:
             continue
@@ -123,9 +129,10 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
             status = 'noTerminal' if asof - receipt >= m.WAIT else 'pending'
         groups[key][status] += 1
         measurements = {}
+        stop = events[term][0][0] if term else at + m.WAIT
         def sample(label, left, right):
             a, b = events.get(left), events.get(right)
-            if a and b and not a[2] and not b[2] and at <= a[0][0] <= b[0][0] <= at + m.WAIT:
+            if a and b and not a[2] and not b[2] and at <= a[0][0] <= b[0][0] <= stop:
                 measurements[label] = b[0][0] - a[0][0]
         if status != 'invalid':
             sample('otpSend', 'otp_send_start', 'otp_send_done')
@@ -142,14 +149,15 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
             if wait is not None:
                 waits[key].append(wait)
                 measurements['observed'] = wait
-        for label, _, _ in PAIRS:
+        for label in ['otpSend', 'otpVerify', *(name for name, _, _ in PAIRS)]:
             if label in measurements:
                 phases[key][label].append(measurements[label])
         flags = []
+        code = 'unknown'
         if status in ('failed', 'timedOut', 'cancelled', 'incomplete', 'noTerminal'):
             codes = reasons.get((flow, term, events[term][0][0]), set()) if term else set()
             code = next(iter(codes)) if len(codes) == 1 else 'unknown'
-            valid = [s for s, (x, _, dup) in events.items() if not dup and at <= x[0] <= (events[term][0][0] if term else at + m.WAIT)
+            valid = [s for s, (x, _, dup) in events.items() if not dup and at <= x[0] <= stop
                      and s not in ('login_start', 'login_backgrounded', term)]
             last = max(valid, key=lambda s: (events[s][0][0], ORDER.get(s, 2), s))
             bg = 'backgroundSeen' if 'login_backgrounded' in events else 'notObserved'
@@ -159,18 +167,37 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
                 phase = {'otp_send/timeout': 'sendTimeout', 'otp_verify/timeout': 'verifyTimeout'}.get(code)
                 flags.append(phase or 'otherOtpTimeout')
             if status == 'noTerminal' and platform in ('ios', 'android'):
-                if last == 'native_connect_start':
-                    flags.append('nativeAwaitReturn')
-                elif last in ('native_connect_return', 'native_identity_ready', 'provider_return',
-                              'login_account_request_start', 'login_account_response', 'account_ready'):
+                if last in ('login_account_request_start', 'login_account_response', 'account_ready') or any(
+                        name in valid for name in ('native_callback_received', 'native_connect_return',
+                        'native_identity_ready', 'provider_return')):
                     flags.append('nativeAfterReturn')
+                elif 'native_connect_start' in valid or 'native_tab_created' in valid:
+                    flags.append('nativeAwaitReturn')
                 else:
                     flags.append('nativeOtherMissing')
         if channel == 'unknown' and status == 'failed':
             flags.append('unknownChannelFailure')
+        # Private only. Count flows, never people. Offsets include interaction and
+        # are never summed into observed waiting. Retain no flow IDs or absolute times.
+        if status != 'invalid':
+            steps = [(name, value[0] - at) for name, (value, _, dup) in events.items()
+                     if not dup and at <= value[0] <= stop and name != 'login_start']
+            steps.sort(key=lambda x: (x[1], x[0] == term, ORDER.get(x[0], 2), x[0]))
+            for name, offset in steps:
+                offsets[key][name].append(offset)
+            samples = traces[key]
+            samples.append((receipt, dict(status=status, reason=code, steps=steps)))
+            samples.sort(key=lambda pair: pair[0], reverse=True)
+            del samples[3:]
         breakdown[key].update(flags)
         if public is not None:
             public.add(receipt, platform, channel, status, measurements, flags)
+    # Keep only the newest 100 traces across all hourly cohorts.
+    newest = sorted(((t, key, trace) for key, samples in traces.items() for t, trace in samples),
+                    key=lambda item: item[0], reverse=True)
+    examples = defaultdict(list)
+    for _, key, trace in newest[:100]:
+        examples[key].append(trace)
     rows = []
     for key, counts in sorted(groups.items()):
         time, platform, channel, release = key
@@ -179,6 +206,9 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
                          channel=channel, release=release, breakdown=breakdown[key], attempts=sum(counts.values()), counts=counts,
                          samples=len(values), p50Ms=statistics.median(values) if values else None,
                          p90Ms=values[math.ceil(.9 * len(values)) - 1] if len(values) >= 20 else None,
+                         stageStats={name: [len(items), statistics.median(items)]
+                                     for name, items in offsets[key].items()},
+                         traces=examples[key],
                          phaseMedians={label: [len(items), statistics.median(items)]
                                        for label, items in phases[key].items()},
                          details=[[*k, n] for k, n in sorted(details[key].items())]))
