@@ -44,6 +44,12 @@ const loginTransport = missingEnvVars.length === 0 ? nodemailer.createTransport(
   ...(implicitOtpTls ? { port: 465, secure: true, requireTLS: false } : {}),
   pool: true,
   maxConnections: 5,
+  // Bound stalled setup before the OTP is submitted. The default connection and
+  // greeting timers alone exceed Wallet's 20s wait. Keep the pooled idle socket
+  // and DATA acknowledgement behavior unchanged. These are per-phase limits.
+  dnsTimeout: 4000,
+  connectionTimeout: 8000,
+  greetingTimeout: 6000,
   maxRequeues: 0, // A lost SMTP acknowledgement must not cause an automatic second send.
 }) : null;
 

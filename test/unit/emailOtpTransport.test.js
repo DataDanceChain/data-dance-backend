@@ -44,6 +44,7 @@ test('only the OTP pool on standard Mailgun submission switches to implicit TLS'
       ...base,
       ...(switchTo465 ? { port: 465, secure: true, requireTLS: false } : {}),
       pool: true, maxConnections: 5, maxRequeues: 0,
+      dnsTimeout: 4000, connectionTimeout: 8000, greetingTimeout: 6000,
     }]);
   }
 });
