@@ -103,7 +103,8 @@ TERMINALS = {
     'planetHandoff': {'planet_assets_ready': 'success', 'planet_invite_ready': 'success',
                       'open_failed': 'failed'},
 }
-LIFECYCLE = {'native_tab_created', 'native_callback_received', 'native_foreground', 'native_restart_seen'}
+LIFECYCLE = {'native_tab_created', 'native_callback_received', 'native_foreground', 'native_restart_seen',
+             'native_profile_start', 'native_profile_done', 'native_session_start'}
 STAGES = (LIFECYCLE | {p for pair in LOGIN + PLANET for p in pair} |
           set(TERMINALS['login']) | set(TERMINALS['planetHandoff']) | {'login_backgrounded'} | EXTRA)
 OUTCOMES = ('success', 'redirectSuccess', 'failed', 'cancelled', 'timedOut', 'incomplete', 'pending', 'invalid')

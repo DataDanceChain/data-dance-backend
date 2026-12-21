@@ -165,6 +165,7 @@ test('native, redirect and partner boundaries have separate schemas', async () =
   for (const platform of ['android','ios','web']) {
     const native = ['native_sdk_start','native_connect_start',
     'native_tab_created','native_callback_received','native_foreground','native_restart_seen',
+    'native_profile_start', 'native_profile_done', 'native_session_start',
     'native_connect_return','native_identity_ready']
       .map(stage=>({...r,stage,platform}));
     await send(JSON.stringify(native)).expect(platform==='web'?400:204);

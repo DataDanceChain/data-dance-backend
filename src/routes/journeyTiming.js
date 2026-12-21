@@ -21,6 +21,7 @@ const sessionStages = new Set([
 ]);
 const nativeStages = new Set(['native_sdk_start','native_connect_start',
     'native_tab_created','native_callback_received','native_foreground','native_restart_seen',
+    'native_profile_start', 'native_profile_done', 'native_session_start',
     'native_connect_return','native_identity_ready']);
 const planetStages = new Set(['planet_assets_ready', 'planet_invite_ready']);
 const returnStages = new Set([

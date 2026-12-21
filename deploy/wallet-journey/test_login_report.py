@@ -22,6 +22,18 @@ def rows(lines, filters=(None, None, None), asof=T + m.WAIT):
 
 
 class ReportTests(unittest.TestCase):
+    def test_native_profile_and_session(self):
+        for platform in ('ios', 'android'):
+            line = record(*(event(1, s, T+ms, platform=platform, channel='email_otp', release=RELEASE)
+                            for s, ms in [('login_action',0), ('provider_return',100),
+                                          ('native_profile_start',125), ('native_profile_done',1125),
+                                          ('native_session_start',1200), ('account_ready',1250),
+                                          ('wallet_ready',1450)]), receipt=T+1500)
+            r, = rows([line, line])
+            for key, ms in [('profileFetch', 1000), ('sessionCommit', 50), ('homeRender', 200)]:
+                self.assertEqual(r['phaseMedians'][key], [1, ms])
+
+
     def test_same_clock_and_no_terminal(self):
         line = record(*(event(1, s) for s in ('native_connect_return', 'native_connect_start',
                       'login_backgrounded', 'provider_start', 'login_action', 'native_sdk_start')))

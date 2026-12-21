@@ -206,6 +206,13 @@ Exact replay retains the earliest receipt and contributes once. Conflicting
 events are not trusted for elapsed-time measurement. The collection window
 is 20 minutes. Old builds do not have these markers.
 
+For successful native sign-ins, `profileFetch` spans the actual /users/me
+call only (no sample when the fresh verified profile suffices). `sessionCommit`
+spans authLogin through account_ready, including local session handling. It
+does not certify durable storage. `homeRender` spans account_ready through
+wallet_ready. The older `profile` interval overlaps these first two phases.
+Do not sum medians or treat absent checkpoints as zero.
+
 Deploy the reader and monitor before enabling new collector stages. Check
 that the active standalone collector uses the updated route and accepts a
 native diagnostic batch without accepting additional arbitrary fields.

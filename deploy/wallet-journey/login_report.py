@@ -24,7 +24,7 @@ ORDER = {name: i for i, name in enumerate((
     'otp_verify_done', 'native_sdk_start', 'native_connect_start', 'native_tab_created',
     'login_backgrounded', 'native_callback_received', 'native_foreground', 'native_connect_return',
     'native_identity_ready', 'provider_return', 'login_account_request_start',
-    'login_account_response', 'account_ready'))}
+    'login_account_response', 'native_profile_start', 'native_profile_done', 'native_session_start', 'account_ready'))}
 
 
 def logs(start, end):
@@ -96,6 +96,9 @@ PAIRS = (
     ('identity', 'native_connect_return', 'native_identity_ready'),
     ('account', 'login_account_request_start', 'login_account_response'),
     ('profile', 'login_account_response', 'account_ready'),
+    ('profileFetch', 'native_profile_start', 'native_profile_done'),
+    ('sessionCommit', 'native_session_start', 'account_ready'),
+    ('homeRender', 'account_ready', 'wallet_ready'),
 )
 
 
@@ -139,6 +142,8 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
             sample('otpVerify', 'otp_verify_start', 'otp_verify_done')
         if status in ('success', 'redirectSuccess'):
             for label, left, right in PAIRS:
+                if label == 'homeRender' and platform not in ('ios', 'android'):
+                    continue
                 a, b = events.get(left), events.get(right)
                 if a and b and not a[2] and not b[2] and at <= a[0][0] <= b[0][0] <= events[term][0][0]:
                     measurements[label] = b[0][0] - a[0][0]
@@ -167,7 +172,8 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
                 phase = {'otp_send/timeout': 'sendTimeout', 'otp_verify/timeout': 'verifyTimeout'}.get(code)
                 flags.append(phase or 'otherOtpTimeout')
             if status == 'noTerminal' and platform in ('ios', 'android'):
-                if last in ('login_account_request_start', 'login_account_response', 'account_ready') or any(
+                if last in ('login_account_request_start', 'login_account_response',
+                            'native_profile_start', 'native_profile_done', 'native_session_start', 'account_ready') or any(
                         name in valid for name in ('native_callback_received', 'native_connect_return',
                         'native_identity_ready', 'provider_return')):
                     flags.append('nativeAfterReturn')
