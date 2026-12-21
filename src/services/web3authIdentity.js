@@ -1137,6 +1137,17 @@ async function refuseReplacedWallet(db, identity, walletAddress) {
   throw rebindConflict('replaced_wallet', { id: record.userId }, identity, 'replaced_wallet');
 }
 
+// User_email_lower_idx can rule out an ordinary mailbox without scanning User.
+// Keep the original Prisma lookup for any possible match, including collisions,
+// and for ILIKE pattern/escape characters or non-ASCII casing.
+async function mayHaveLegacyEmail(db, email) {
+  if (typeof db.$queryRaw !== 'function' || /[^!-~]|[%_\\]/.test(email)) return true;
+  const rows = await db.$queryRaw`
+    SELECT 1 FROM "User" WHERE lower("email") = lower(${email}) LIMIT 1
+  `;
+  return rows.length !== 0;
+}
+
 /**
  * Map a verified identity to a DDC user (plan §2.1):
  *   1. hit by (web3authVerifier, web3authVerifierId) → login
@@ -1176,7 +1187,7 @@ async function resolveUser(identity, options = {}) {
   const accountEmail = accountEmailFor(identity);
   let candidate = accountEmail ? await db.user.findUnique({ where: { email: accountEmail } }) : null;
   let ambiguousEmail = false;
-  if (!candidate && accountEmail && accountEmail.includes('@')) {
+  if (!candidate && accountEmail && accountEmail.includes('@') && await mayHaveLegacyEmail(db, accountEmail)) {
     // Legacy rows kept the provider's casing; the unique index is case-sensitive.
     if (rebindOn) {
       // Two rows that differ only in case cannot be told apart by the token: never pick one.

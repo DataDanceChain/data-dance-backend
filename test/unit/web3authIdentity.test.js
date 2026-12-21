@@ -546,6 +546,47 @@ describe('resolveUser', () => {
     _internals.resetConfig();
   });
 
+  it('rules out a new mailbox with a parameterized lower(email) lookup', async () => {
+    const db = mockPrisma([]);
+    const email = "O'Neil+signup@example.com";
+    const probes = [];
+    db.$queryRaw = async (parts, ...values) => {
+      assert.match(parts.join('?'), /lower\("email"\) = lower\(\?\) LIMIT 1/);
+      probes.push(values);
+      return [];
+    };
+    const result = await resolveUser({ ...IDENTITY, email }, { db });
+    assert.equal(result.action, 'created');
+    assert.deepEqual(probes, [[email]]);
+    assert.equal(db._calls.some(([op, where]) => op === 'findFirst' && where.email), false);
+  });
+
+  it('keeps case collisions blocked when a re-bind candidate exists', async () => {
+    const db = mockPrisma([{ id: 'one', email: 'Alice@example.com' }, { id: 'two', email: 'ALICE@example.com' }]);
+    db.$queryRaw = async () => [{ exists: 1 }];
+    db.user.findMany = async args => {
+      assert.deepEqual(args, { where: { email: { equals: IDENTITY.email, mode: 'insensitive' } }, take: 2 });
+      return db._users;
+    };
+    db.web3AuthNetworkRebind = { findUnique: async () => null };
+    try {
+      _internals.getConfig().networkRebind = true;
+      assert.equal(await conflictReason(resolveUser(IDENTITY, { db })), 'ambiguous_email');
+      assert.equal(db._calls.some(([op]) => op === 'create' || op === 'updateMany'), false);
+    } finally {
+      _internals.resetConfig();
+    }
+  });
+
+  for (const email of ['a_b@example.com', 'a%b@example.com', 'a\\b@example.com', 'ü@example.com']) {
+    it('preserves the original lookup for ' + email, async () => {
+      const db = mockPrisma([]);
+      db.$queryRaw = async () => assert.fail('unexpected indexed probe');
+      await resolveUser({ ...IDENTITY, email }, { db });
+      assert.ok(db._calls.some(([op, where]) => op === 'findFirst' && where.email?.equals === email));
+    });
+  }
+
   it('hits by pair and does not touch e-mail', async () => {
     const db = mockPrisma([
       { id: 'linked', email: 'other@example.com', web3authVerifier: IDENTITY.verifier, web3authVerifierId: IDENTITY.verifierId },
@@ -572,6 +613,7 @@ describe('resolveUser', () => {
   it('backfills a legacy row whose stored e-mail differs only by case', async () => {
     const identity = allowLegacyEmailBackfill();
     const db = mockPrisma([{ id: 'legacy', email: 'Alice@Example.com' }]);
+    db.$queryRaw = async () => [{ exists: 1 }];
     const { user, action } = await resolveUser(identity, { db });
     assert.equal(action, 'backfilled');
     assert.equal(user.id, 'legacy');
