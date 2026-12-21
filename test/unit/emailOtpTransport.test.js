@@ -40,8 +40,9 @@ test('only the OTP pool on standard Mailgun submission switches to implicit TLS'
       host, port: Number(port), secure, requireTLS: !secure && port === '587',
       auth: { user: 'fixture', pass: 'fixture' },
     };
+    assert.equal(typeof options[1].logger.debug, "function");
     assert.deepEqual(options, [base, {
-      ...base,
+      ...base, logger: options[1].logger,
       ...(switchTo465 ? { port: 465, secure: true, requireTLS: false } : {}),
       pool: true, maxConnections: 5, maxRequeues: 0,
       dnsTimeout: 4000, connectionTimeout: 8000, greetingTimeout: 6000,

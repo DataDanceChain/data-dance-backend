@@ -119,7 +119,7 @@ test('joins one accepted OTP SMTP DATA and its consumed challenge without exposi
     [[a.receipt, 'smtp_accepted'], [b.receipt, 'smtp_accepted']]);
   const latency = events.find(({ message, data }) =>
     message === 'email_otp_send_latency' && data.reqId === firstResponse.headers['x-request-id']).data;
-  for (const key of ['smtpEnvelopeMs', 'smtpMessageMs', 'smtpSetupAndQueueMs']) {
+  for (const key of ['smtpConnectionSetupMs', 'smtpEnvelopeMs', 'smtpMessageMs', 'smtpPoolWaitMs', 'smtpSetupAndQueueMs']) {
     assert.ok(Number.isInteger(latency[key]) && latency[key] >= 0, key);
   }
   assert.equal(receiptEvents()[0].flow, sendFlow);

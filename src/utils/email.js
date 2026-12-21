@@ -39,19 +39,52 @@ const implicitOtpTls = ['smtp.mailgun.org', 'smtp.eu.mailgun.org'].includes(smtp
   && process.env.SMTP_PORT === '587' && !smtpSecure
   && (process.env.EMAIL_OTP_MAILGUN_IMPLICIT_TLS ?? 'true') === 'true';
 // Reuse authenticated connections for OTPs without queuing them behind bulk promotions.
-const createLoginTransport = () => nodemailer.createTransport({
-  ...smtpOptions,
-  ...(implicitOtpTls ? { port: 465, secure: true, requireTLS: false } : {}),
-  pool: true,
-  maxConnections: 5,
-  // Bound stalled setup before the OTP is submitted. The default connection and
-  // greeting timers alone exceed Wallet's 20s wait. These are per-phase limits.
-  // Do not shorten the socket timeout while waiting for a DATA acknowledgment.
-  dnsTimeout: 4000,
-  connectionTimeout: 8000,
-  greetingTimeout: 6000,
-  maxRequeues: 0, // A lost SMTP acknowledgement must not cause an automatic second send.
-});
+// Correlate pool events only in memory for the duration of sendMail. Never
+// forward SMTP log text, arguments, recipients or IDs to application logs.
+const pending = new Map();
+function ignore() {}
+const poolObserver = {
+  trace: ignore, warn: ignore, error: ignore, fatal: ignore,
+  debug(event) {
+    if (event?.tnx !== 'pool' || event.action !== 'assign') return;
+    const span = pending.get(event.messageId);
+    if (span) span.assigned = performance.now();
+  },
+  info(event) {
+    if (event?.tnx !== 'send' || typeof event.messageId !== 'string') return;
+    const span = pending.get(event.messageId.replace(/[<>\s]/g, ''));
+    if (span) span.ready = performance.now();
+  },
+};
+const createLoginTransport = () => {
+  const transport = nodemailer.createTransport({
+    logger: poolObserver,
+    ...smtpOptions,
+    ...(implicitOtpTls ? { port: 465, secure: true, requireTLS: false } : {}),
+    pool: true,
+    maxConnections: 5,
+    // Bound stalled setup before the OTP is submitted. The default connection and
+    // greeting timers alone exceed Wallet's 20s wait. These are per-phase limits.
+    // Do not shorten the socket timeout while waiting for a DATA acknowledgment.
+    dnsTimeout: 4000,
+    connectionTimeout: 8000,
+    greetingTimeout: 6000,
+    maxRequeues: 0, // A lost SMTP acknowledgement must not cause an automatic second send.
+  });
+  transport.use?.('stream', (mail, done) => {
+    const span = mail.data.otpSpan;
+    if (span) {
+      const id = mail.message.getHeader('message-id');
+      if (typeof id === 'string') {
+        span.key = id.replace(/[<>\s]/g, '');
+        span.queued = performance.now();
+        pending.set(span.key, span);
+      }
+    }
+    done();
+  });
+  return transport;
+};
 let loginTransport = missingEnvVars.length === 0 ? createLoginTransport() : null;
 let activeSends = 0;
 let idleSince;
@@ -69,6 +102,7 @@ async function sendOtpOnce(message) {
   try {
     return await loginTransport.sendMail(message);
   } finally {
+    if (message.otpSpan?.key) pending.delete(message.otpSpan.key);
     if (--activeSends === 0) idleSince = performance.now();
   }
 }
@@ -141,7 +175,9 @@ const sendLoginCodeEmail = async (to, code, { trackOtpReceipt = false, onTiming 
   // access and contains no recipient, account, client flow or code information.
   const receipt = trackOtpReceipt ? randomBytes(16).toString('hex') : undefined;
   const started = performance.now();
+  const span = receipt && typeof onTiming === 'function' ? {} : null;
   const info = await sendOtpOnce({
+    ...(span ? { otpSpan: span } : {}),
     ...(receipt ? { headers: { 'X-Mailgun-Variables': {
       // Nodemailer would otherwise MIME-encode the JSON. This prepared value
       // contains only a fixed key and generated hex, never untrusted text.
@@ -156,13 +192,18 @@ const sendLoginCodeEmail = async (to, code, { trackOtpReceipt = false, onTiming 
   });
   // Nodemailer returns these durations after DATA acknowledgement. The residual
   // includes pool wait, connection/authentication and local work, not just DNS.
-  if (receipt && typeof onTiming === 'function') {
+  if (span) {
     const { envelopeTime, messageTime } = info;
     const elapsed = Math.round(performance.now() - started);
     if ([envelopeTime, messageTime].every(ms => Number.isSafeInteger(ms) && ms >= 0)
         && envelopeTime + messageTime <= elapsed + 1) {
       try {
         Promise.resolve(onTiming({
+          // Omit unavailable milestones rather than reporting them as zero.
+          ...(span.queued <= span.assigned && span.assigned <= span.ready ? {
+            smtpPoolWaitMs: Math.round(span.assigned - span.queued),
+            smtpConnectionSetupMs: Math.round(span.ready - span.assigned),
+          } : {}),
           smtpEnvelopeMs: envelopeTime,
           smtpMessageMs: messageTime,
           smtpSetupAndQueueMs: Math.max(0, elapsed - envelopeTime - messageTime),

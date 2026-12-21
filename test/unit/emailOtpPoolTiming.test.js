@@ -57,7 +57,7 @@ test('OTP SMTP timings separate setup, envelope and DATA across reuse and idle d
   assert.equal(sockets.length, 2);
   assert.equal(timings.length, 3);
   for (const data of timings) {
-    assert.deepEqual(Object.keys(data).sort(), ['smtpEnvelopeMs', 'smtpMessageMs', 'smtpSetupAndQueueMs']);
+    assert.deepEqual(Object.keys(data).sort(), ['smtpConnectionSetupMs', 'smtpEnvelopeMs', 'smtpMessageMs', 'smtpPoolWaitMs', 'smtpSetupAndQueueMs']);
     assert.deepEqual(redactObject(data), data);
     assert.ok(data.smtpEnvelopeMs >= 15 && data.smtpMessageMs >= 15);
   }
@@ -78,6 +78,21 @@ test('OTP SMTP timings separate setup, envelope and DATA across reuse and idle d
   await send();
   assert.equal(sockets.length, 3);
   assert.equal(messages, 6);
+  assert.ok(timings[0].smtpConnectionSetupMs >= 110);
+  assert.ok(timings[1].smtpConnectionSetupMs < timings[0].smtpConnectionSetupMs);
+  assert.ok(timings[2].smtpConnectionSetupMs >= 110);
+
+  // Force six concurrent sends into a cold five-slot pool. Only the sixth
+  // request waits for assignment and then reuses an authenticated socket.
+  elapsed += 92000;
+  const concurrent = [];
+  await Promise.all(Array.from({ length: 6 }, (_, i) => send(data => { concurrent[i] = data; })));
+  assert.equal(messages, 12);
+  assert.equal(sockets.length, 8);
+  assert.ok(concurrent.slice(0, 5).every(data => data.smtpConnectionSetupMs >= 110));
+  assert.ok(concurrent[5].smtpPoolWaitMs >= 140);
+  assert.ok(concurrent[5].smtpConnectionSetupMs < concurrent[5].smtpPoolWaitMs);
+  t.diagnostic(JSON.stringify(concurrent[5]));
 });
 
 test('an in-flight OTP protects the pool and an ambiguous failure is never replayed', async t => {
