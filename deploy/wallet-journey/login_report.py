@@ -263,8 +263,14 @@ PUBLIC_COUNTS = dict(success='walletReady', redirectSuccess='redirect', failed='
 # Subsets of existing outcomes, never additional attempts or raw diagnostics.
 BREAKDOWN = ('sendTimeout', 'verifyTimeout', 'otherOtpTimeout', 'nativeAwaitReturn',
              'nativeAfterReturn', 'nativeOtherMissing', 'unknownChannelFailure')
-PUBLIC_TIMINGS = {'login','observed','providerToReady','otpSend','otpVerify',
-                  'authFrame','authReply','sessionFetch','nativeSetup','account','profile'}
+# Explicit allowlist: new private phases must not become public automatically.
+# Keep login (wall clock) separate from observed and the overlapping stages.
+PUBLIC_TIMINGS = {
+    'login', 'observed', 'providerToReady', 'otpSend', 'otpVerify', 'otpToAccount',
+    'authConnect', 'connectorFinish', 'authFrame', 'authReply', 'sessionFetch',
+    'nativeSetup', 'tabCreation', 'callbackToSdk', 'identity', 'account', 'profile',
+    'profileFetch', 'sessionCommit', 'homeRender',
+}
 
 
 class PublicDay:

@@ -85,6 +85,40 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(r['phaseMedians'], {'authReply':[1,500], 'hidden':[1,150]})
 
 class PublicReport(unittest.TestCase):
+    def test_public_stages_are_sparse_and_scoped(self):
+        def flow(n, platform, channel, steps):
+            return record(*(event(n, stage, T+ms, platform=platform, channel=channel,
+                                  release=RELEASE) for stage, ms in steps), receipt=T+10000)
+        web = flow(1, 'web', 'google', [
+            ('login_action',0), ('provider_return_auth_connecting',7000),
+            ('provider_return_auth_connected',7500), ('provider_return_connector_ready',7800),
+            ('account_ready',8000), ('wallet_ready',8100)])
+        otp = flow(2, 'ios', 'email_otp', [
+            ('login_action',0), ('otp_send_start',10), ('otp_send_done',100),
+            ('otp_verify_start',9000), ('otp_verify_done',9200), ('native_profile_start',9250),
+            ('native_profile_done',9450), ('native_session_start',9500),
+            ('account_ready',9650), ('wallet_ready',9900)])
+        incomplete = flow(3, 'android', 'google', [
+            ('login_action',0), ('native_profile_start',100), ('native_profile_done',120)])
+        state, reasons = report.read([otp, web, web, incomplete], T, T+m.WAIT, [RELEASE])
+        public = report.PublicDay(T)
+        report.reduce(state, reasons, T, T+m.WAIT, T+m.WAIT, report.HOUR,
+                      (None,None,None), public)
+        groups = {(r['platform'],r['channel']): r for r in public.export()['groups']}
+        for device, method, expected in [
+            ('web', 'google', {'authConnect':500, 'connectorFinish':300}),
+            ('ios', 'email_otp', {'otpToAccount':450, 'profileFetch':200,
+                                  'sessionCommit':150, 'homeRender':250}),
+        ]:
+            group = groups[device, method]
+            for name, ms in expected.items():
+                single = dict(n=1, p50Ms=ms, minMs=ms, maxMs=ms)
+                self.assertEqual(group['timings'][name], single)
+                self.assertEqual(groups['all','all']['hours'][0]['timings'][name], single)
+            self.assertEqual(group['hours'][1]['timings'], {})
+        self.assertNotIn('homeRender', groups['web','all']['timings'])
+        self.assertEqual(groups['android','google']['timings'], {})
+
     def test_rollups(self):
         day = report.PublicDay(T)
         for i in range(20):
@@ -158,6 +192,9 @@ class NativeLifecycle(unittest.TestCase):
             self.assertEqual(row['phaseMedians']['callbackToSdk'],[1,200])
             self.assertEqual(row['phaseMedians']['identity'],[1,100])
             self.assertEqual(row['phaseMedians']['tabCreation'],[1,40])
+            timings = public.summary(platform,'web3auth_email',0)['timings']
+            for name, ms in [('tabCreation',40), ('callbackToSdk',200), ('identity',100)]:
+                self.assertEqual(timings[name], dict(n=1, p50Ms=ms, minMs=ms, maxMs=ms))
             self.assertNotIn('b7bfeaf4-',json.dumps(result))
             for private in ('traces','stageStats','native_callback_received','b7bfeaf4-',RELEASE):
                 self.assertNotIn(private,json.dumps(public.export()))
