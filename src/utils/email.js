@@ -39,19 +39,39 @@ const implicitOtpTls = ['smtp.mailgun.org', 'smtp.eu.mailgun.org'].includes(smtp
   && process.env.SMTP_PORT === '587' && !smtpSecure
   && (process.env.EMAIL_OTP_MAILGUN_IMPLICIT_TLS ?? 'true') === 'true';
 // Reuse authenticated connections for OTPs without queuing them behind bulk promotions.
-const loginTransport = missingEnvVars.length === 0 ? nodemailer.createTransport({
+const createLoginTransport = () => nodemailer.createTransport({
   ...smtpOptions,
   ...(implicitOtpTls ? { port: 465, secure: true, requireTLS: false } : {}),
   pool: true,
   maxConnections: 5,
   // Bound stalled setup before the OTP is submitted. The default connection and
-  // greeting timers alone exceed Wallet's 20s wait. Keep the pooled idle socket
-  // and DATA acknowledgement behavior unchanged. These are per-phase limits.
+  // greeting timers alone exceed Wallet's 20s wait. These are per-phase limits.
+  // Do not shorten the socket timeout while waiting for a DATA acknowledgment.
   dnsTimeout: 4000,
   connectionTimeout: 8000,
   greetingTimeout: 6000,
   maxRequeues: 0, // A lost SMTP acknowledgement must not cause an automatic second send.
-}) : null;
+});
+let loginTransport = missingEnvVars.length === 0 ? createLoginTransport() : null;
+let activeSends = 0;
+let idleSince;
+const OTP_POOL_IDLE_MS = 80000;
+
+// Retire the whole pool before the next send after an idle gap. Unlike a
+// socket timeout this never interrupts pending envelopes or DATA acknowledgments.
+async function sendOtpOnce(message) {
+  if (!activeSends && idleSince !== undefined && performance.now() - idleSince >= OTP_POOL_IDLE_MS) {
+    const previous = loginTransport;
+    loginTransport = createLoginTransport();
+    previous.close();
+  }
+  activeSends++;
+  try {
+    return await loginTransport.sendMail(message);
+  } finally {
+    if (--activeSends === 0) idleSince = performance.now();
+  }
+}
 
 /**
  * 发送推广活动邮件
@@ -121,7 +141,7 @@ const sendLoginCodeEmail = async (to, code, { trackOtpReceipt = false, onTiming 
   // access and contains no recipient, account, client flow or code information.
   const receipt = trackOtpReceipt ? randomBytes(16).toString('hex') : undefined;
   const started = performance.now();
-  const info = await loginTransport.sendMail({
+  const info = await sendOtpOnce({
     ...(receipt ? { headers: { 'X-Mailgun-Variables': {
       // Nodemailer would otherwise MIME-encode the JSON. This prepared value
       // contains only a fixed key and generated hex, never untrusted text.

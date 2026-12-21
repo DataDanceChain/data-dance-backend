@@ -13,6 +13,7 @@ const { normalizeEmail } = require('../utils/emailMask');
 const { createLogger } = require('../utils/logger');
 const { performance } = require('node:perf_hooks');
 
+const { protect } = require('../middlewares/authMiddleware');
 const logger = createLogger('emailOtp');
 
 function findUsersByEmail(email) {
@@ -162,6 +163,27 @@ exports.verifyEmailCode = async (req, res) => {
       createUser: (...args) => { loginStep(req, 'createAccount'); return createEmailOtpUser(...args); },
       openReviewUser,
     });
+    // Native clients can request the same protected session check in this
+    // response. Never reuse a caller's Authorization header or request claims.
+    if (result.status === 200 && req.body?.checkSession === true) {
+      const data = result.body.data;
+      const check = { headers: { authorization: `Bearer ${data.token}` }, reqId: req.reqId,
+        method: req.method, originalUrl: req.originalUrl };
+      res.locals.emailOtpReason = 'session_check_failed';
+      let allowed = false;
+      await protect(check, res, error => { allowed = !error; });
+      if (!allowed) return res.headersSent ? undefined : fail(res);
+      const user = check.user;
+      if (!user || check.authClaims?.amr !== 'email_otp' || check.authClaims?.id !== user.id ||
+          user.id !== data.user.id || !eligibleUser(user) ||
+          normalizeEmail(user.email) !== normalizeEmail(req.body.email)) return fail(res);
+      // Keep the same public projection as GET /users/me, from the checked row.
+      const { id, email, name, avatar, walletAddress, chainId, userType, authType,
+        createdAt, totalPoints, xid, xUsername } = user;
+      data.user = { id, email, name, avatar, walletAddress, chainId, userType, authType,
+        createdAt, totalPoints, xid, xUsername, isOrganization: user.isOrganization || userType === 'organization' };
+      data.verifiedSessionUserId = id;
+    }
     observeReceipt(req, res, 'otp_verified', result.receipt);
     return respond(res, result);
   } catch {

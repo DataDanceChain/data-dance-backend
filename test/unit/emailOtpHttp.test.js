@@ -5,6 +5,7 @@ const request = require('supertest');
 
 const { installMockPrisma } = require('../helpers/mockPrisma');
 const prisma = installMockPrisma();
+require('@prisma/client').PrismaClient.prototype.user = prisma.user;
 const events = [];
 const knownEmail = 'known@example.test';
 const unknownEmail = 'unknown@example.test';
@@ -100,6 +101,7 @@ it('logs the same accepted outcome for both send branches and a uniform invalid-
   const verified = await post('verify', { email: knownEmail, code: deliveredCode });
   assert.equal(verified.status, 200);
   assert.equal(verified.body.data.user.id, record.id);
+  assert.equal(verified.body.data.verifiedSessionUserId, undefined);
   expectEvent(verified, 'verify', 'verified');
 });
 
@@ -250,3 +252,29 @@ it('logs only safe SMTP refusal stages and numeric replies, never provider text'
     assert.doesNotMatch(JSON.stringify([events, response.body]), /hidden|MAIL FROM|RCPT TO/);
   }
 });
+
+for (const [kind, status] of [['current', 200], ['disabled', 403], ['removed', 401], ['changed', 500], ['expired', 401]]) {
+  it('checks the new native OTP session before returning a profile: ' + kind, async () => {
+    await post('send', { email: knownEmail });
+    const fresh = { ...record, name: 'Updated', walletAddress: null, chainId: null, authType: 'email_otp',
+      userType: 'regular', avatar: null, xid: null, xUsername: null, createdAt: '2026-01-01',
+      totalPoints: 42, privateKey: 'never-return', disabledAt: kind === 'disabled' ? new Date() : null };
+    if (kind === 'expired') process.env.JWT_EXPIRES_IN = '-1s';
+    let reads = 0;
+    prisma.user.findUnique = async () => {
+      if (++reads === 1) return record;
+      if (kind === 'removed') return null;
+      if (kind === 'changed') return { ...fresh, email: unknownEmail };
+      return fresh;
+    };
+    const verify = await post('verify', { email: knownEmail, code: deliveredCode, checkSession: true });
+    assert.equal(verify.status, status);
+    if (status !== 200) return assert.equal(verify.body.data, undefined);
+    assert.equal(verify.body.data.verifiedSessionUserId, record.id);
+    assert.equal(verify.body.data.user.name, 'Updated');
+    assert.deepEqual(Object.keys(verify.body.data.user).sort(), [
+      'id','name','email','avatar','chainId','walletAddress','userType','authType',
+      'xid','xUsername','totalPoints','createdAt','isOrganization',
+    ].sort());
+  });
+}

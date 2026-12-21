@@ -9,6 +9,7 @@ const { redactObject } = require('../../src/utils/logger');
 test('OTP SMTP timings separate setup, envelope and DATA across reuse and idle disconnect', async (t) => {
   const sockets = [];
   let messages = 0;
+  let staleSocket;
   const server = createServer(socket => {
     sockets.push(socket);
     socket.setNoDelay(true);
@@ -16,6 +17,7 @@ test('OTP SMTP timings separate setup, envelope and DATA across reuse and idle d
     setTimeout(() => reply('220 smtp.example.test'), 120);
     let inData = false;
     createInterface({ input: socket }).on('line', line => {
+      if (socket === staleSocket && line.startsWith('MAIL FROM:')) return socket.destroy();
       if (inData) {
         if (line !== '.') return;
         inData = false;
@@ -64,4 +66,49 @@ test('OTP SMTP timings separate setup, envelope and DATA across reuse and idle d
   await send(() => { throw new Error('diagnostic error'); });
   await send(async () => { throw new Error('diagnostic error'); });
   assert.equal(messages, 5);
+
+  // Keep the TCP connection open until the next MAIL FROM, as with a silently
+  // discarded idle connection. Advance only our elapsed-time clock.
+  const { performance } = require('node:perf_hooks');
+  const now = performance.now.bind(performance);
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => now() + elapsed);
+  staleSocket = sockets[1];
+  elapsed += 92000;
+  await send();
+  assert.equal(sockets.length, 3);
+  assert.equal(messages, 6);
+});
+
+test('an in-flight OTP protects the pool and an ambiguous failure is never replayed', async t => {
+  const { performance } = require('node:perf_hooks');
+  let time = 0, sends = 0, closed = 0, release;
+  t.mock.method(performance, 'now', () => time);
+  t.mock.method(require('nodemailer'), 'createTransport', () => ({
+    close() { closed++; },
+    async sendMail() {
+      if (++sends === 2) await new Promise(resolve => { release = resolve; });
+      if (sends === 4) throw new Error('lost acknowledgement');
+      return { accepted: ['fixture@example.test'] };
+    },
+  }));
+  Object.assign(process.env, {
+    SMTP_HOST: '127.0.0.1', SMTP_PORT: '25', SMTP_SECURE: 'false',
+    SMTP_USER: 'fixture', SMTP_PASS: 'fixture', SMTP_FROM: 'fixture@example.test',
+  });
+  delete require.cache[require.resolve('../../src/utils/email')];
+  const { sendLoginCodeEmail } = require('../../src/utils/email');
+  const send = () => sendLoginCodeEmail('fixture@example.test', '123456');
+  await send();
+  time += 73000;
+  const pending = send();
+  time += 19000;
+  await send();
+  assert.equal(closed, 0);
+  release();
+  await pending;
+  time += 92000;
+  await assert.rejects(send(), /lost acknowledgement/);
+  assert.equal(closed, 1);
+  assert.equal(sends, 4);
 });
