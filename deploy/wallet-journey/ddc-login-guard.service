@@ -1,0 +1,19 @@
+[Unit]
+Description=DDC login regression and database health check
+After=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /opt/ddc/wallet-journey/guard.py ddcnew-wa-9cf5db5-forward
+RuntimeDirectory=ddc-login-guard
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+Group=www-data
+UMask=0027
+TimeoutStartSec=90
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX
+LimitCORE=0
+MemoryMax=256M

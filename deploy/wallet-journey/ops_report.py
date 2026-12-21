@@ -13,6 +13,29 @@ REPORT = Path('/run/ddc-experience/ops-report.json')
 ROUTE = '/api/ops/wallet-login-report'
 
 
+GUARD = Path('/run/ddc-login-guard/current.json')
+
+
+def guard_summary():
+    try:
+        if not 0 <= time.time() - GUARD.stat().st_mtime < 1500:
+            return None
+        snapshot = json.loads(GUARD.read_text())
+        login = snapshot['login'] or {}
+        warnings = list(snapshot['warnings'])
+        for a in login.get('alerts',[]):
+            prefix = '/'.join([a['platform'],a['channel'],a['release'][:8],str(a['hours'])+'h',a['metric']])
+            if prefix in warnings:
+                def display(value):
+                    return f'{value*100:.1f}%' if a['metric'].endswith('Rate') else f'{value/1000:.2f}s'
+                warnings[warnings.index(prefix)] = (f"{prefix} · {display(a['previous'])} (n={a['previousN']})"
+                    f" → {display(a['current'])} (n={a['currentN']})")
+        return dict(at=snapshot['at'], warnings=warnings,
+                    comparable=bool((snapshot['login'] or {}).get('comparisons')))
+    except (ValueError, TypeError, AttributeError, OSError, KeyError):
+        return None
+
+
 def check(header):
     if not re.fullmatch(r'Bearer [\w-]+\.[\w-]+\.[\w-]+', header, re.ASCII) or len(header) > 4096:
         return 401
@@ -54,7 +77,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if not 0 <= time.time() - REPORT.stat().st_mtime < 1500:
                     raise ValueError('snapshot stale')
-                data = REPORT.read_bytes()
+                data = json.dumps({**json.loads(REPORT.read_bytes()), 'guard':guard_summary()},
+                                  separators=(',',':')).encode()
             except (OSError, ValueError):
                 status = 503
         self.send_response(status)

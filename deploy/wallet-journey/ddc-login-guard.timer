@@ -1,0 +1,8 @@
+[Unit]
+Description=Check DDC login every quarter hour
+[Timer]
+OnCalendar=*-*-* *:00,15,30,45:40
+AccuracySec=10s
+Persistent=true
+[Install]
+WantedBy=timers.target

@@ -216,3 +216,11 @@ Do not sum medians or treat absent checkpoints as zero.
 Deploy the reader and monitor before enabling new collector stages. Check
 that the active standalone collector uses the updated route and accepts a
 native diagnostic batch without accepting additional arbitrary fields.
+
+### Automated login guard
+
+Install guard.py, db_perf.cjs, login_alerts.py alongside the current login_report.py, summarize.py and releases.txt in /opt/ddc/wallet-journey. Install the matching ops_report.py and restart ddc-ops-report.service if active. Install ddc-login-guard.service and .timer under /etc/systemd/system, run systemctl daemon-reload, systemctl start ddc-login-guard.service and systemctl enable --now ddc-login-guard.timer. On a login worker rotation, update the service worker argument to the new verified Web3Auth container and run once before retiring the old worker. A missing worker is an error. Stop the timer and restore the prior private report handler for rollback.
+
+The timer checks every 15 minutes. Read the private sign-in report or journalctl -u ddc-login-guard. Only aggregate results go to /run/ddc-login-guard/current.json. An unavailable snapshot is marked stale after 25 minutes. The guard compares adjacent 6h and 24h windows ending 30 minutes before the quarter-hour, skips unclassified releases and does not combine percentiles. Per side require 30 attempts for rates, 20 timings for P50 and 50 for P90. Alert on at least 10 percentage points and three standard errors, or 25% and at least 1s overall or 500ms per stage. Separate worker HTTP cohorts count 201 new and 200 returning over up to 6h since deployment. Alert on 3 server errors or median above 750/500ms respectively with 10 samples. These are requests, not unique users.
+
+The query guard inspects plans without running user lookups, checks required indexes and samples current database waits. A sequential plan is a risk, not proof of a specific slow request. Shorter completed queries may be missed. Inspect each warning transition in the system journal. No external notifications or identity data are sent.
