@@ -32,6 +32,9 @@ def timings(row):
     for key in sorted(PHASES.intersection(row.get('phaseMedians', {}))):
         n, value = row['phaseMedians'][key]
         yield key + 'P50Ms', n, value
+    for key in sorted(PHASES.intersection(row.get('phaseP90', {}))):
+        n, value = row['phaseP90'][key]
+        yield key + 'P90Ms', n, value
 
 
 def evaluate(report_data, hours=24):
@@ -102,7 +105,7 @@ def evaluate(report_data, hours=24):
             (a, old), (b, new) = delays[0][metric], delays[1][metric]
             require(type(a) is int and type(b) is int and 0 <= a <= n0 and 0 <= b <= n1
                     and all(type(t) in (int, float) and 0 <= t <= m.WAIT for t in (old, new)))
-            if min(a, b) < (50 if metric == 'p90Ms' else 20):
+            if min(a, b) < (50 if metric.lower().endswith('p90ms') else 20):
                 skipped['smallTimingPairs'] += 1
                 continue
             comparisons['timings'] += 1

@@ -86,6 +86,9 @@ def dimension(events, index):
 
 # Intervals are not additive. A hidden interval can overlap any phase.
 PAIRS = (
+    ('otpToAccount', 'otp_verify_done', 'account_ready'),
+    ('authConnect', 'provider_return_auth_connecting', 'provider_return_auth_connected'),
+    ('connectorFinish', 'provider_return_auth_connected', 'provider_return_connector_ready'),
     ('authFrame', 'provider_return_frame_start', 'provider_return_frame_ready'),
     ('authReply', 'provider_return_dispatch_sent', 'provider_return_callback_received'),
     ('sessionFetch', 'provider_return_session_fetch_start', 'provider_return_session_fetch_end'),
@@ -215,6 +218,8 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
                          stageStats={name: [len(items), statistics.median(items)]
                                      for name, items in offsets[key].items()},
                          traces=examples[key],
+                         phaseP90={label: [len(items), sorted(items)[math.ceil(.9 * len(items)) - 1]]
+                                   for label, items in phases[key].items() if len(items) >= 50},
                          phaseMedians={label: [len(items), statistics.median(items)]
                                        for label, items in phases[key].items()},
                          details=[[*k, n] for k, n in sorted(details[key].items())]))

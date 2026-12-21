@@ -51,9 +51,16 @@ class AlertTests(unittest.TestCase):
                                          '--hours', '6'], input=json.dumps(report), text=True)
         report['rows'].reverse()
         self.assertEqual(json.loads(output), login_alerts.evaluate(report, 6))
-        self.assertEqual(alerts(*report['rows']), ['accountP50Ms', 'p50Ms', 'p90Ms'])
+        self.assertEqual(alerts(*report['rows']), ['accountP50Ms', 'accountP90Ms', 'p50Ms', 'p90Ms'])
         for key in ('traces', 'details', 'private', 'b7bfeaf4', 'steps', 'stageStats'):
             self.assertNotIn(key, output)
+
+    def test_tail_only_and_sparse(self):
+        for stage in ('authReply', 'authConnect', 'connectorFinish', 'otpToAccount'):
+            def window(i, n):
+                return row(i, phaseMedians={stage: [n, 200]}, phaseP90={stage: [n, 1000+700*i]})
+            self.assertEqual(alerts(window(0,50),window(1,50)),[stage+'P90Ms'])
+            self.assertEqual(alerts(window(0,49),window(1,50)),[])
 
     def test_rates(self):
         current = row(1, counts=dict(failed=11, timedOut=10, incomplete=11, noTerminal=9,
