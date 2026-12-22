@@ -30,12 +30,7 @@ async function snapshot(input, {db, zeroOpeningFrom, host}={}) {
     await measure('points',()=>points(db,{zeroOpeningFrom}));
     await measure('commerce',()=>commerce(db));
   }
-  output.alerts = [];
-  for (const k of ['points','commerce']) {
-    if (['alert','review'].includes(output[k]?.status)) output.alerts.push(k);
-  }
-  if (output.collection?.some(row => row.alerts.length)) output.alerts.push('collection');
-  return output;
+  return {...output, ...require('./operation-signals').evaluate(output)};
 }
 module.exports = {snapshot};
 if (require.main === module) {
@@ -47,7 +42,7 @@ if (require.main === module) {
   snapshot(process.stdin,{db,host,zeroOpeningFrom:process.env.POINTS_ZERO_OPENING_FROM})
     .then(row=>{
       console.log(JSON.stringify(row));
-      process.exitCode=row.unavailable.length ? 1 : row.alerts.length ? 2 : 0;
+      process.exitCode=row.unavailable.length ? 1 : row.alerts.length ? 2 : row.gaps.length ? 3 : 0;
     })
     .catch(()=>{console.error('Private snapshot unavailable');process.exitCode=1;})
     .finally(()=>db?.$disconnect());

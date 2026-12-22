@@ -25,3 +25,9 @@ These commands do not schedule jobs, deliver alerts or mutate business records. 
 ## Consistent private accounting snapshot
 
 Run `psql -X -qAt -v ON_ERROR_STOP=1 < scripts/ledger-live-check.sql` through the existing read-only operator connection. Check the database and readOnly result before interpreting the output. Discard partial output on timeout. The script runs under one repeatable snapshot then rolls back. No opening cohort is assumed. A balance difference without a proven opening remains unverified. Check UTC storage before interpreting the last 24 hours of point movements. Payment, invoice and order checks overlap. Multiple review flags can describe one transaction. Coverage is limited to Point, PurchaseOrder, Invoice and Payment. IPDEX provider settlement and delivery require independent evidence.
+
+## Reading review signals
+
+Inspect both alerts and gaps, even when a different check has already set a nonzero exit code. The snapshot uses exit 1 for unavailable checks, 2 for alerts and 3 for gaps alone. Empty input has no HTTP evidence. A DB-only run still reports this gap. It cannot certify request health.
+
+Triage defaults use at least 20 HTTP outcomes per group. Review server errors at 5%, interruptions at 10%, or P90 at 10 seconds. Review available memory below 5%, root disk below 15%, or a missing or stale report after 30 minutes. These are operator thresholds, never login timeouts. A missing wallet stage can be a window boundary. A missing or unknown outcome never authorizes a resubmission. Compare a closed window, check the owning service, then verify alert delivery. Do not expose private aggregates publicly.
