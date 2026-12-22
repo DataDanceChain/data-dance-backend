@@ -122,6 +122,8 @@ app.use('/api/crawler/observe', require('./routes/connectTiming').connectTiming(
 // 中间件 - 生产环境也需要 CORS
 // Anonymous stage durations use a small body budget and never enter the request logger.
 const logger = createLogger('app');
+app.use('/api/app/operation-timing', require('./routes/connectTiming').operationTiming(
+  event => logger.info('wallet_operation_v1', event)));
 const { journeyTiming, timingLog } = require('./routes/journeyTiming');
 app.use('/api/app/journey-timing', journeyTiming(events => logger.info('wallet_journey_timing', timingLog(events))));
 app.use(cors(corsOptions));

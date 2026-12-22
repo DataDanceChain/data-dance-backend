@@ -1,0 +1,23 @@
+# Private operations checks
+
+The [engineering ledger](https://github.com/DataDanceChain/data-dance-frontend/blob/qa/ddc-core-1222/docs/WALLET_TEST_ROLLOUT.md) tracks rollout. Run these checks inside the operating environment. Do not export source logs, credentials, identifiers or results to public Status.
+
+## Read one closed reporting window
+
+Select a bounded interval of private JSON lines with one release and environment. Keep below 100,000 events. Split oversized inputs at time boundaries and retain separate results. Do not add unique counts across overlapping windows or average percentiles.
+
+```sh
+node scripts/operations-snapshot.js --linux < private-window.ndjson
+node scripts/operations-snapshot.js --reconcile </dev/null
+```
+
+- The first command groups HTTP outcomes and latency, collection evidence and observed wallet stages. Linux host readings are local snapshots. Omit --linux elsewhere.
+- The second uses the existing Prisma database configuration. Run off peak with a read-only role on an isolated copy first. See [points](points-reconciliation.md) before configuring an opening balance cohort. Commerce checks compare invoices, payments and orders. Review currency and fulfillment gaps with Commerce before any repair.
+- Exit 1 means unavailable checks. Exit 2 requests review. On zero inspect missing groups, unverified cohorts and invalid input counters before accepting the result. Empty inputs cannot prove health. Check data freshness separately.
+- [IPDEX fee health](https://github.com/ipdexvip/ipdex-backend-v1/blob/qa/ddc-governance-1222/scripts/fee-events.md) runs within IPDEX. Verify delivery separately from amount completeness.
+
+## Rollout
+
+Test the API before enabling VITE_DDC_OPERATION_TIMING=1 in a QA Wallet build. POST /api/app/operation-timing accepts anonymous observations. Missing receipts stay unknown. Only verified chain state establishes finality. Never grant credit or trigger payment from an observation. Roll back by disabling the flag in the next build, retaining backward-compatible ingestion for installed clients. Stop operator checks independently.
+
+These commands do not schedule jobs, deliver alerts or mutate business records. Before enabling automation, verify deadlines, database load, stale input detection, alert delivery and rollback with the release owner. Partner readiness and installed client versions require separate end-to-end evidence.
