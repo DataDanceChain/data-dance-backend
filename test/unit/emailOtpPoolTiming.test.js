@@ -127,3 +127,99 @@ test('an in-flight OTP protects the pool and an ambiguous failure is never repla
   assert.equal(closed, 1);
   assert.equal(sends, 4);
 });
+
+test('Mailgun idle maintenance is bounded, message-free and cannot race a delivery', async t => {
+  const sockets = [], commands = [];
+  let mode = 'ok', deliveries = 0;
+  const server = createServer(socket => {
+    const index = sockets.push(socket) - 1;
+    const reply = line => socket.write(line + '\r\n');
+    socket.setNoDelay(true);
+    setTimeout(() => reply('220 smtp.example.test'), 100);
+    let data = false;
+    createInterface({input:socket}).on('line', line => {
+      if (data) {
+        if (line === '.') { data = false; deliveries++; reply('250 accepted'); }
+        return;
+      }
+      commands.push([index,line.split(' ')[0]]);
+      if (line.startsWith('EHLO ')) return reply('250-example.test\r\n250 AUTH PLAIN');
+      if (line.startsWith('AUTH PLAIN ')) return reply('235 ok');
+      if (line === 'DATA') { data = true; return reply('354 continue'); }
+      if (line === 'RSET') {
+        if (mode === 'reject') return reply('500 unsupported');
+        if (mode === 'hold') return;
+      }
+      reply('250 ok');
+    });
+  }).listen(0,'127.0.0.1');
+  t.after(() => { for (const s of sockets) s.destroy(); server.close(); });
+  await once(server,'listening');
+  const nm = require('nodemailer'), create = nm.createTransport.bind(nm);
+  Object.assign(process.env, {
+    SMTP_HOST:'smtp.mailgun.org', SMTP_PORT:'587', SMTP_SECURE:'false',
+    SMTP_USER:'fixture', SMTP_PASS:'fixture', SMTP_FROM:'fixture@example.test',
+    EMAIL_OTP_MAILGUN_KEEP_IDLE:'true',
+  });
+  // No provider connection. Keep the actual pool, resource and SMTP protocol.
+  t.mock.method(nm,'createTransport',opts=>create({...opts,host:'127.0.0.1', port:server.address().port,
+    secure:false,requireTLS:false}));
+  const { performance } = require('node:perf_hooks');
+  const now = performance.now.bind(performance);
+  let offset = 0, tick, expire;
+  t.mock.method(performance,'now',()=>now()+offset);
+  const real = setTimeout;
+  t.mock.method(global,'setTimeout',(fn,ms,...args)=>{
+    if (ms === 50000) tick = fn;
+    else if (ms === 3000) expire = fn;
+    else return real(fn,ms,...args);
+    return real(()=>{},ms);
+  });
+  delete require.cache[require.resolve('../../src/utils/email')];
+  const {sendLoginCodeEmail} = require('../../src/utils/email');
+  const times = [];
+  const send = async () => {
+    await sendLoginCodeEmail('fixture@example.test','123456',{trackOtpReceipt:true,onTiming:v=>times.push(v.smtpConnectionSetupMs)});
+    await wait(10);
+  };
+  const probe = async () => {
+    offset+=50000;
+    const fn=tick;
+    tick=undefined;
+    fn();
+    await wait(25);
+  };
+  await send();
+  for (let i=0;i<4;i++) await probe();
+  assert.equal(tick,undefined);
+  assert.equal(commands.filter(([,cmd])=>cmd==='RSET').length,4);
+  assert.equal(deliveries,1);
+  offset+=40000;
+  await send();
+  assert.equal(sockets.length,1);
+  assert.ok(times[0]>=90 && times[1]<times[0]);
+  mode='reject';
+  await probe();
+  await send();
+  assert.equal(sockets.length,2);
+  mode='hold';
+  await probe();
+  expire();
+  await send();
+  assert.equal(sockets.length,3);
+  await probe();
+  const racing=send();
+  await wait(20);
+  sockets[2].write('250 ok\r\n');
+  await racing;
+  assert.deepEqual(commands.filter(([,c])=>c==='MAIL').map(([id])=>id),[0,0,1,2,3]);
+  assert.equal(deliveries,5);
+  assert.equal(sockets.length,4);
+  offset+=90000;
+  await probe(); // delayed timer cannot bless a stale socket
+  assert.equal(tick,undefined);
+  await send();
+  assert.equal(sockets.length,5);
+  assert.equal(deliveries,6);
+  t.diagnostic(JSON.stringify(times));
+});

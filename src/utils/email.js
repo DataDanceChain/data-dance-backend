@@ -35,7 +35,8 @@ const smtpOptions = {
 const transporter = missingEnvVars.length === 0 ? nodemailer.createTransport(smtpOptions) : null;
 // On Mailgun, implicit TLS saves the pre-TLS EHLO and STARTTLS round trips.
 // Opt out before restart when port 465 is blocked. Never resend via another port.
-const implicitOtpTls = ['smtp.mailgun.org', 'smtp.eu.mailgun.org'].includes(smtpOptions.host)
+const mailgun = ['smtp.mailgun.org', 'smtp.eu.mailgun.org'].includes(smtpOptions.host);
+const implicitOtpTls = mailgun
   && process.env.SMTP_PORT === '587' && !smtpSecure
   && (process.env.EMAIL_OTP_MAILGUN_IMPLICIT_TLS ?? 'true') === 'true';
 // Reuse authenticated connections for OTPs without queuing them behind bulk promotions.
@@ -90,20 +91,67 @@ let activeSends = 0;
 let idleSince;
 const OTP_POOL_IDLE_MS = 80000;
 
+// Nodemailer's verify() creates and closes a separate socket. Instead, keep
+// only a recently used, authenticated Mailgun connection alive. This adapter
+// relies on the pinned pool resource contract, so leave rotation unchanged
+// for other versions. RSET never submits a message or authenticates anew.
+const keepIdle = mailgun && (implicitOtpTls || smtpSecure || smtpOptions.requireTLS)
+  && (process.env.EMAIL_OTP_MAILGUN_KEEP_IDLE ?? 'true') === 'true'
+  && require('nodemailer/package.json').version === '7.0.13';
+let maintenance;
+function maintainIdle(remaining = 4) {
+  if (!keepIdle || !remaining) return;
+  maintenance = setTimeout(() => {
+    const pool = loginTransport.transporter;
+    if (activeSends || performance.now() - idleSince >= OTP_POOL_IDLE_MS ||
+        pool?._closed || pool?._connections?.length !== 1) return;
+    const [slot] = pool._connections;
+    if (!slot.available || slot.queueEntry || !slot._connected ||
+        typeof slot.connection?.reset !== 'function') return;
+    // Reserve the idle slot synchronously. A racing request may use any of
+    // the other four slots without waiting for this reply.
+    slot.available = false;
+    let finished = false;
+    const deadline = setTimeout(() => finish(true), 3000).unref();
+    function finish(error) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(deadline);
+      if (!pool._connections.includes(slot)) return;
+      if (error || pool._closed || activeSends || pool._connections.length !== 1 ||
+          pool !== loginTransport.transporter) {
+        slot.close();
+        return;
+      }
+      idleSince = performance.now();
+      slot.available = true;
+      slot.emit('available');
+      maintainIdle(remaining - 1);
+    }
+    try { slot.connection.reset(finish); } catch { finish(true); }
+  }, 50000).unref();
+}
+
 // Retire the whole pool before the next send after an idle gap. Unlike a
 // socket timeout this never interrupts pending envelopes or DATA acknowledgments.
 async function sendOtpOnce(message) {
+  clearTimeout(maintenance);
   if (!activeSends && idleSince !== undefined && performance.now() - idleSince >= OTP_POOL_IDLE_MS) {
     const previous = loginTransport;
     loginTransport = createLoginTransport();
     previous.close();
   }
   activeSends++;
+  let info;
   try {
-    return await loginTransport.sendMail(message);
+    info = await loginTransport.sendMail(message);
+    return info;
   } finally {
     if (message.otpSpan?.key) pending.delete(message.otpSpan.key);
-    if (--activeSends === 0) idleSince = performance.now();
+    if (--activeSends === 0) {
+      idleSince = performance.now();
+      if (info?.accepted?.length === 1) maintainIdle();
+    }
   }
 }
 
