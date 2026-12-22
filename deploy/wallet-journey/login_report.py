@@ -105,11 +105,79 @@ PAIRS = (
 )
 
 
+def native_evidence(events, at, stop, status):
+    seen = {key: item[0] for key, (item, _, dup) in events.items() if not dup and at <= item[0] <= stop}
+    out = Counter()
+    first = m.NATIVE_FIRST.intersection(seen)
+    retry = seen.get('native_retry_started')
+    conflict = any(events[k][2] for k in m.NATIVE_RETRY.intersection(events))
+    if conflict or len(first) > 1 or (retry is not None and any(seen[k] > retry for k in first)):
+        out['ambiguousFirst'] += 1
+    else:
+        reason = next(iter(first))[len('native_first_') :] if first else 'unknown'
+        if first:
+            out['first/' + reason] += 1
+        if retry is not None:
+            out['retry/' + reason + '/' + status] += 1
+    if 'provider_start' in seen:
+        out['providerStarted'] += 1
+        if 'native_connect_start' in seen:
+            out['connectObserved'] += 1
+        if 'native_tab_created' in seen:
+            out['tabObserved'] += 1
+    if status not in ('failed', 'noTerminal', 'incomplete', 'cancelled', 'timedOut'):
+        return out
+    # Order by evidence, not last timestamp. A foreground transition alone is not a callback.
+    for label, keys in (
+        (
+            'account',
+            (
+                'login_account_request_start',
+                'login_account_response',
+                'native_profile_start',
+                'native_profile_done',
+                'native_session_start',
+                'account_ready',
+            ),
+        ),
+        (
+            'returned',
+            (
+                'provider_return',
+                'native_identity_ready',
+                'native_connect_return',
+                'native_callback_received',
+            ),
+        ),
+        ('otp', ('otp_send_start', 'otp_send_done', 'otp_verify_start', 'otp_verify_done')),
+        ('tabSeen', ('native_tab_created',)),
+        ('connectSeen', ('native_connect_start',)),
+        ('sdkSeen', ('native_sdk_start',)),
+        ('providerOnly', ('provider_start',)),
+    ):
+        if any(k in seen for k in keys):
+            break
+    else:
+        label = 'actionOnly'
+    key = status + '/' + label
+    out[key] += 1
+    for k in ('login_backgrounded', 'native_foreground', 'native_restart_seen'):
+        if k in seen:
+            out[key + '/' + k] += 1
+    if status == 'failed':
+        ms = stop - at
+        # Wall time includes input and background time. Never infer cause from the duration.
+        band = 'lt2s' if ms < 2000 else '2to15s' if ms < 15000 else '15to60s' if ms < 60000 else 'ge60s'
+        out[key + '/' + band] += 1
+    return out
+
+
 def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
     groups = defaultdict(Counter)
     details = defaultdict(Counter)
     waits = defaultdict(list)
     phases = defaultdict(lambda: defaultdict(list))
+    native = defaultdict(Counter)
     breakdown = defaultdict(Counter)
     offsets = defaultdict(lambda: defaultdict(list))
     traces = defaultdict(list)
@@ -165,7 +233,7 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
         if status in ('failed', 'timedOut', 'cancelled', 'incomplete', 'noTerminal'):
             codes = reasons.get((flow, term, events[term][0][0]), set()) if term else set()
             code = next(iter(codes)) if len(codes) == 1 else 'unknown'
-            valid = [s for s, (x, _, dup) in events.items() if not dup and at <= x[0] <= stop
+            valid = [s for s, (x, _, dup) in events.items() if not dup and s not in m.NATIVE_RETRY and at <= x[0] <= stop
                      and s not in ('login_start', 'login_backgrounded', term)]
             last = max(valid, key=lambda s: (events[s][0][0], ORDER.get(s, 2), s))
             bg = 'backgroundSeen' if 'login_backgrounded' in events else 'notObserved'
@@ -198,6 +266,8 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
             samples.append((receipt, dict(status=status, reason=code, steps=steps)))
             samples.sort(key=lambda pair: pair[0], reverse=True)
             del samples[3:]
+        if platform in ('ios', 'android') and status != 'invalid':
+            native[key].update(native_evidence(events, at, stop, status))
         breakdown[key].update(flags)
         if public is not None:
             public.add(receipt, platform, channel, status, measurements, flags)
@@ -212,7 +282,7 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
         time, platform, channel, release = key
         values = sorted(waits[key])
         rows.append(dict(start=m.date(time), end=m.date(min(time + bucket, end)), platform=platform,
-                         channel=channel, release=release, breakdown=breakdown[key], attempts=sum(counts.values()), counts=counts,
+                         channel=channel, release=release, nativeEvidence=native[key], breakdown=breakdown[key], attempts=sum(counts.values()), counts=counts,
                          samples=len(values), p50Ms=statistics.median(values) if values else None,
                          p90Ms=values[math.ceil(.9 * len(values)) - 1] if len(values) >= 20 else None,
                          stageStats={name: [len(items), statistics.median(items)]

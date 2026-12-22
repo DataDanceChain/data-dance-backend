@@ -217,6 +217,20 @@ Deploy the reader and monitor before enabling new collector stages. Check
 that the active standalone collector uses the updated route and accepts a
 native diagnostic batch without accepting additional arbitrary fields.
 
+Private rows expose `nativeEvidence` for the same platform, channel and build.
+`first/<category>` counts the first reported native rejection once per login flow.
+`retry/<category>/<outcome>` counts a retry and the flow's current outcome.
+A missing first marker uses `unknown`. Conflicting markers count only as
+`ambiguousFirst` for this analysis. Replay of the same event is deduplicated.
+These diagnostics never end a login, change the outcome, or enter public groups.
+
+For failed or unfinished flows, `<outcome>/<checkpoint>` is the furthest
+observed milestone. Background, foreground, restart and elapsed bands are
+overlapping subsets. Elapsed time includes interaction. Missing events cannot
+establish cancellation, network failure or failure to open the browser.
+Old releases may only report the start. Deploy the reader and collector
+before shipping a native client that sends new stages.
+
 ### Automated login guard
 
 Install guard.py, db_perf.cjs, login_alerts.py alongside the current login_report.py, summarize.py and releases.txt in /opt/ddc/wallet-journey. Install the matching ops_report.py and restart ddc-ops-report.service if active. Install ddc-login-guard.service and .timer under /etc/systemd/system, run systemctl daemon-reload, systemctl start ddc-login-guard.service and systemctl enable --now ddc-login-guard.timer. On a login worker rotation, update the service worker argument to the new verified Web3Auth container and run once before retiring the old worker. A missing worker is an error. Stop the timer and restore the prior private report handler for rollback.

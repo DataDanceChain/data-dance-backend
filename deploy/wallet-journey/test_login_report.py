@@ -22,6 +22,72 @@ def rows(lines, filters=(None, None, None), asof=T + m.WAIT):
 
 
 class ReportTests(unittest.TestCase):
+
+    def test_first_rejection_is_not_a_terminal(self):
+        for platform in ('android', 'ios'):
+
+            def line(i, *stages):
+                return record(
+                    *(
+                        event(i, step, T + j, release=RELEASE, platform=platform)
+                        for j, step in enumerate(('login_action', 'provider_start', *stages))
+                    ),
+                    receipt=T + 100
+                )
+
+            ok = line(1, 'native_first_connection', 'native_retry_started', 'wallet_ready')
+            items = [
+                ok,
+                ok,
+                line(2, 'native_first_busy', 'login_failed'),
+                line(3, 'native_first_timeout', 'native_retry_started', 'login_failed'),
+                line(4, 'native_first_cancelled', 'login_cancelled'),
+                line(5, 'native_first_other', 'native_retry_started', 'login_backgrounded'),
+            ]
+            (row,) = rows(items, asof=T + m.WAIT + 100)
+            self.assertEqual(row['counts'], {'success': 1, 'failed': 2, 'cancelled': 1, 'noTerminal': 1})
+            evidence = row['nativeEvidence']
+            self.assertEqual(evidence['first/connection'], 1)
+            self.assertEqual(evidence['retry/connection/success'], 1)
+            self.assertEqual(evidence['retry/timeout/failed'], 1)
+            self.assertEqual(evidence['retry/other/noTerminal'], 1)
+            self.assertEqual(evidence['noTerminal/providerOnly/login_backgrounded'], 1)
+            self.assertEqual(evidence['failed/providerOnly/lt2s'], 2)
+            self.assertFalse(any(k.startswith('retry/busy') for k in evidence))
+            state, reasons = report.read(items, T, T + m.WAIT + 100, [RELEASE])
+            public = report.PublicDay(T)
+            report.reduce(
+                state,
+                reasons,
+                T,
+                T + m.WAIT + 100,
+                T + m.WAIT + 100,
+                report.HOUR,
+                (None, None, None),
+                public=public,
+            )
+            self.assertNotIn('nativeEvidence', json.dumps(public.export()))
+
+    def test_ambiguous_first_failure_is_not_attributed(self):
+        def attempt(i, *steps):
+            return record(
+                *(
+                    event(i, k, T + j, platform='android', release=RELEASE)
+                    for j, k in enumerate(('login_action', *steps, 'wallet_ready'))
+                ),
+                receipt=T + 100
+            )
+
+        (row,) = rows(
+            [
+                attempt(1, 'native_first_config', 'native_first_other', 'native_retry_started'),
+                attempt(2, 'native_retry_started', 'native_first_provider'),
+                attempt(3, 'native_retry_started'),
+                attempt(4, 'native_first_busy', 'native_first_busy', 'native_retry_started'),
+            ]
+        )
+        self.assertEqual(row['nativeEvidence'], {'ambiguousFirst': 3, 'retry/unknown/success': 1})
+
     def test_native_profile_and_session(self):
         for platform in ('ios', 'android'):
             line = record(*(event(1, s, T+ms, platform=platform, channel='email_otp', release=RELEASE)
@@ -32,7 +98,6 @@ class ReportTests(unittest.TestCase):
             r, = rows([line, line])
             for key, ms in [('profileFetch', 1000), ('sessionCommit', 50), ('homeRender', 200)]:
                 self.assertEqual(r['phaseMedians'][key], [1, ms])
-
 
     def test_same_clock_and_no_terminal(self):
         line = record(*(event(1, s) for s in ('native_connect_return', 'native_connect_start',

@@ -187,3 +187,21 @@ test('Auth setup, result and persistence share one Web return flow, no extra fie
   }
   assert.equal(logged.length, 1);
 });
+
+test('native first errors and retry markers accept only released native builds and no payload', async () => {
+  const {send, logged} = fixture();
+  const base = {at: Date.now(), platform:'android', release:'a'.repeat(40),flow:randomUUID()};
+  const stages = ['native_first_busy','native_first_config','native_first_connection',
+    'native_first_timeout','native_first_closed','native_first_cancelled','native_first_identity',
+    'native_first_provider','native_first_other','native_retry_started'];
+  for (const platform of ['ios','android']) {
+    const records=stages.map(stage=>({...base,platform,stage}));
+    await send(JSON.stringify(records)).expect(204);
+    assert.deepEqual(timingLog(records),{events:records});
+  }
+  for (const bad of [{platform:'web'},{release:'a'.repeat(8)},{message:'secret'},
+    {stage:'native_first_unknown'},{phase:'provider',reason:'provider'}]) {
+    await send(JSON.stringify([{...base,stage:stages[0],...bad}])).expect(400);
+  }
+  assert.equal(logged.length,2);
+});
