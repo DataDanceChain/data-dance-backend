@@ -191,7 +191,7 @@ describe('points kind mapping (explicit allow-list)', () => {
 
   /**
    * Drift guard: a new ledger source added in src/ without a decision here would reach partners as
-   * `other`. Every `point.create` / `point.createMany` call is read, its `source` resolved (string
+   * `other`. Every ledger credit, adjustment or direct seed write is read, its `source` resolved (string
    * literal, POINT_SOURCE_* constant, or a same-file assignment), and checked against the list.
    * Sources that are deliberately `other`, or written through a parameter, are acknowledged below.
    */
@@ -221,7 +221,14 @@ describe('points kind mapping (explicit allow-list)', () => {
     for (const file of files) {
       const text = fs.readFileSync(file, 'utf8');
       const rel = path.relative(path.join(SRC, '..'), file).split(path.sep).join('/');
-      const sitePattern = /\.point\.(create|createMany)\s*\(/g;
+      // Ledger passthroughs receive their source from the credit site; the adjustment
+      // source is fixed inside the ledger. Any other direct writes are forbidden.
+      if (rel === 'src/services/pointsLedger.js') {
+        assert.equal((text.match(/\.point\.create\(\{ data: entry \}\)|\.point\.create\(\{ data \}\)/g) || []).length, 2);
+      } else if (rel !== 'src/utils/seedData.js') {
+        assert.doesNotMatch(text, /\.point\.(create|createMany)\s*\(|totalPoints:\s*\{\s*(increment|decrement):/, rel);
+      }
+      const sitePattern = /(?:\.point\.(create|createMany)\s*\((?!\{ data(?:: entry)? \}\))|pointsLedger\.credit(?:Batch)?\s*\()/g;
       let site;
       while ((site = sitePattern.exec(text))) {
         sites += 1;
@@ -250,7 +257,7 @@ describe('points kind mapping (explicit allow-list)', () => {
         }
       }
     }
-    assert.ok(sites >= 15, `found only ${sites} point.create sites — the scan is broken`);
+    assert.ok(sites >= 19, `found only ${sites} point.create sites — the scan is broken`);
     assert.deepEqual(problems, []);
   });
 });

@@ -1,4 +1,5 @@
 'use strict';
+const observation = require('./requestObservation');
 
 // Fixed labels only. Never put URLs, task IDs, identifiers, order fields, or review text in this event.
 const { ACCEPTED_SOURCES, normalizeCrawlerSource } = require('../constants/crawlerSources');
@@ -66,18 +67,14 @@ function observe(req, res, logger) {
     result = receipt(body, this.statusCode, this.locals?.connectReplay);
     return original.call(this, body);
   };
-  let logged = false;
   function log(completed) {
-    if (logged) return;
-    logged = true;
     const detail = completed ? result || receipt(null, res.statusCode, false) : { outcome: 'interrupted' };
     if (completed && res.statusCode === 200 && detail.outcome !== 'replayed') {
       detail.quality = qualityCounts(context.source,rows);
     }
     logger.info('connect_upload_v1', { ...context, ...detail, status: completed ? res.statusCode : 0, duration: Date.now() - start });
   }
-  res.once('finish', () => log(true));
-  res.once('close', () => log(false));
+  observation.onEnd(res, interrupted => log(!interrupted));
   return true;
 }
 

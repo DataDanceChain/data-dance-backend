@@ -1,3 +1,4 @@
+const pointsLedger = require('../services/pointsLedger');
 const fs = require('fs');
 const jwt = require('jsonwebtoken');
 const prisma = require('../utils/prisma');
@@ -275,31 +276,7 @@ exports.adjustPoints = async (req, res) => {
       const current = await tx.user.findUnique({ where: { id: userId }, select: { totalPoints: true } });
       if (!current) throw Object.assign(new Error('User not found'), { statusCode: 404 });
       const balanceBefore = current.totalPoints;
-      // The balance is also checked in the change itself: a deduction only applies while the
-      // account still holds at least that much, so two deductions at once never go below zero.
-      const moved = await tx.user.updateMany({
-        where: { id: userId, ...(delta < 0 ? { totalPoints: { gte: -delta } } : {}) },
-        data: { totalPoints: { increment: delta } },
-      });
-      if (moved.count !== 1) {
-        throw Object.assign(
-          new Error(`Insufficient balance: ${balanceBefore}, cannot deduct ${Math.abs(delta)}`),
-          { statusCode: 400 },
-        );
-      }
-      const updated = await tx.user.findUnique({
-        where: { id: userId },
-        select: { totalPoints: true, email: true },
-      });
-      const point = await tx.point.create({
-        data: {
-          userId,
-          amount: delta,
-          source: 'OPS_ADJUSTMENT',
-          sourceId,
-        },
-      });
-      return { point, user: updated, balanceBefore };
+      return pointsLedger.adjust(tx, userId, delta, sourceId, balanceBefore);
     });
 
     return res.json({

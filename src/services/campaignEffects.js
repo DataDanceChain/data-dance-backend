@@ -1,3 +1,4 @@
+const pointsLedger = require('./pointsLedger');
 const prisma = require('../utils/prisma');
 const {
   POINT_SOURCE_CONNECT_BOOST,
@@ -75,17 +76,11 @@ async function awardConnectBoosts(tx, userId, pointsBySource, now = new Date()) 
   }
   const awards = [];
   for (const [campaignId, amount] of extras.entries()) {
-    await tx.user.update({
-      where: { id: userId },
-      data: { totalPoints: { increment: amount } },
-    });
-    await tx.point.create({
-      data: {
-        userId,
-        amount,
-        source: POINT_SOURCE_CONNECT_BOOST,
-        sourceId: campaignId,
-      },
+    await pointsLedger.credit(tx, {
+      userId,
+      amount,
+      source: POINT_SOURCE_CONNECT_BOOST,
+      sourceId: campaignId,
     });
     awards.push({ campaignId, amount });
   }
@@ -115,11 +110,7 @@ function hasPoint(client, userId, source, sourceId) {
 }
 
 async function grantPoints(tx, userId, amount, source, sourceId) {
-  await tx.user.update({
-    where: { id: userId },
-    data: { totalPoints: { increment: amount } },
-  });
-  await tx.point.create({ data: { userId, amount, source, sourceId } });
+  await pointsLedger.credit(tx, { userId, amount, source, sourceId });
 }
 
 async function awardReferralBoost(inviterId, inviteeId, now = new Date()) {
@@ -277,17 +268,11 @@ async function drawRaffle(campaign, actor) {
         already.push(winner.userId);
         takenByPrize.set(prizeIndex, already);
         if (prize.kind === 'POINTS' && win.points > 0) {
-          await tx.user.update({
-            where: { id: winner.userId },
-            data: { totalPoints: { increment: win.points } },
-          });
-          await tx.point.create({
-            data: {
-              userId: winner.userId,
-              amount: win.points,
-              source: POINT_SOURCE_RAFFLE,
-              sourceId: win.id,
-            },
+          await pointsLedger.credit(tx, {
+            userId: winner.userId,
+            amount: win.points,
+            source: POINT_SOURCE_RAFFLE,
+            sourceId: win.id,
           });
         }
         created.push(win);

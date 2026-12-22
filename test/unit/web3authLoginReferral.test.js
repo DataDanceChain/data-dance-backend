@@ -70,7 +70,7 @@ const app = express();
 app.use(express.json());
 app.post('/api/auth/web3auth-login', web3authLogin);
 
-let server;
+let server, loginServer;
 let key;
 
 before(async () => {
@@ -82,11 +82,14 @@ before(async () => {
     res.end(JSON.stringify({ keys: [key.jwk] }));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  loginServer = http.createServer(app);
+  await new Promise(resolve => loginServer.listen(0, '127.0.0.1', resolve));
   process.env.WEB3AUTH_JWKS_URL = `http://127.0.0.1:${server.address().port}/jwks`;
   identityService._internals.resetConfig();
 });
 
 after(async () => {
+  await new Promise(resolve => loginServer.close(resolve));
   await new Promise((resolve) => server.close(resolve));
 });
 
@@ -131,7 +134,7 @@ function seed() {
 }
 
 const login = async (email, extra = {}) =>
-  request(app)
+  request(loginServer)
     .post('/api/auth/web3auth-login')
     .send({ idToken: await mint(email), ...extra });
 
@@ -311,7 +314,7 @@ describe('legacy path (log + WEB3AUTH_ALLOW_LEGACY_FALLBACK=true)', () => {
 
   const WALLET = '0x' + 'ab'.repeat(20);
   const legacyLogin = (email, extra = {}) =>
-    request(app)
+    request(loginServer)
       .post('/api/auth/web3auth-login')
       .send({ userInfo: { email, name: email.split('@')[0] }, ...extra });
 

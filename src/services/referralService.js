@@ -1,3 +1,4 @@
+const pointsLedger = require('./pointsLedger');
 // referral service: build referral overview up to 3 levels
 const prisma = require('../utils/prisma');
 const { recordTaskProgress } = require('./taskService');
@@ -289,28 +290,20 @@ async function claimReferralRewards(userId) {
   });
   if (uts.length === 0) throw new Error('No referral rewards to claim');
 
-  const totalAwarded = uts.reduce((sum, ut) => sum + ut.task.points, 0);
   const now = new Date();
-
-  await prisma.$transaction(async (tx) => {
-    await tx.userTask.updateMany({
-      where: { userId, status: 'LIVE', claimed: false, task: { awardId: 'referral-rewards' } },
+  const totalAwarded = await prisma.$transaction(async (tx) => {
+    // A competing claim must not pay the stale snapshot or consume a later reward.
+    const claimed = await tx.userTask.updateMany({
+      where: { id: { in: uts.map(ut => ut.id) }, userId, status: 'LIVE', claimed: false, task: { awardId: 'referral-rewards' } },
       data: { claimed: true }
     });
-    for (const ut of uts) {
+    if (claimed.count !== uts.length) throw new Error('No referral rewards to claim');
+    return pointsLedger.creditBatch(tx, userId, uts.map(ut => {
       const [, levelStr] = ut.taskId.split('-');
       const level = parseInt(levelStr, 10) || 1;
       const source = level === 1 ? 'REFERRAL_DIRECT' : `REFERRAL_LEVEL_${level}`;
-      await tx.point.create({
-        data: { userId, amount: ut.task.points, source, sourceId: ut.taskId, createdAt: now },
-      });
-    }
-    if (totalAwarded !== 0) {
-      await tx.user.update({
-        where: { id: userId },
-        data: { totalPoints: { increment: totalAwarded } },
-      });
-    }
+      return { userId, amount: ut.task.points, source, sourceId: ut.taskId, createdAt: now };
+    }));
   });
 
   return { claimedAt: now, totalPoints: totalAwarded, count: uts.length };
@@ -393,30 +386,17 @@ async function processCampaignReferral(newUserId, inviterId, campaignSlug) {
   }
 
   const paid = await payOnceInTransaction(async (tx) => {
-    await tx.user.update({
-      where: { id: inviterId },
-      data: { totalPoints: { increment: inviterAmount } },
-    });
-    await assertNotPaidYet(tx, { userId: inviterId, source: inviterSource, sourceId: newUserId });
-    await tx.point.create({
-      data: {
-        userId: inviterId,
-        amount: inviterAmount,
-        source: inviterSource,
-        sourceId: newUserId,
-      },
-    });
-    await tx.user.update({
-      where: { id: newUserId },
-      data: { totalPoints: { increment: inviteeAmount } },
-    });
-    await tx.point.create({
-      data: {
-        userId: newUserId,
-        amount: inviteeAmount,
-        source: inviteeSource,
-        sourceId: inviterId,
-      },
+    await pointsLedger.credit(tx, {
+      userId: inviterId,
+      amount: inviterAmount,
+      source: inviterSource,
+      sourceId: newUserId,
+    }, () => assertNotPaidYet(tx, { userId: inviterId, source: inviterSource, sourceId: newUserId }));
+    await pointsLedger.credit(tx, {
+      userId: newUserId,
+      amount: inviteeAmount,
+      source: inviteeSource,
+      sourceId: inviterId,
     });
   });
   if (!paid) {
@@ -496,20 +476,12 @@ async function processReferralRewardsForInvitee(newUserId, inviterId, referralCo
   try {
     // Award direct referral bonus (standard / non-campaign) after first valid upload
     const paid = await payOnceInTransaction(async (tx) => {
-      await tx.user.update({
-        where: { id: inviterId },
-        data: { totalPoints: { increment: DIRECT_REFERRAL_BONUS_POINTS } }
-      });
-      await assertNotPaidYet(tx, { source: 'REFERRAL_DIRECT', sourceId: newUserId });
-
-      await tx.point.create({
-        data: {
-          userId: inviterId,
-          amount: DIRECT_REFERRAL_BONUS_POINTS,
-          source: 'REFERRAL_DIRECT',
-          sourceId: newUserId
-        }
-      });
+      await pointsLedger.credit(tx, {
+        userId: inviterId,
+        amount: DIRECT_REFERRAL_BONUS_POINTS,
+        source: 'REFERRAL_DIRECT',
+        sourceId: newUserId
+      }, () => assertNotPaidYet(tx, { source: 'REFERRAL_DIRECT', sourceId: newUserId }));
 
       logger.info(REFERRAL_MESSAGES.DIRECT_REWARD_AWARDED(inviterId, DIRECT_REFERRAL_BONUS_POINTS));
 
@@ -527,6 +499,7 @@ async function processReferralRewardsForInvitee(newUserId, inviterId, referralCo
           distributionResult
         });
       } catch (distributionError) {
+        if (distributionError instanceof pointsLedger.LedgerWriteError) throw distributionError;
         logger.error('Upline distribution failed for direct referral bonus', {
           inviterId,
           inviteeId: newUserId,

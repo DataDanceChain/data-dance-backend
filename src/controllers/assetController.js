@@ -1,3 +1,4 @@
+const pointsLedger = require('../services/pointsLedger');
 const prisma = require('../utils/prisma');
 const assetService = require('../services/assetService');
 const { checkChristmasShoppingTasks } = require('../services/taskService');
@@ -331,22 +332,11 @@ exports.collectBadge = async function (req, res) {
       
       // 如果是圣诞徽章，发放 5 积分
       if (id === CHRISTMAS_BADGE_ID) {
-        // 更新用户总积分
-        await tx.user.update({
-          where: { id: userId },
-          data: {
-            totalPoints: { increment: CHRISTMAS_POINTS }
-          }
-        });
-        
-        // 创建积分记录
-        await tx.point.create({
-          data: {
-            userId,
-            amount: CHRISTMAS_POINTS,
-            source: 'BADGE_CLAIM',
-            sourceId: CHRISTMAS_BADGE_ID
-          }
+        await pointsLedger.credit(tx, {
+          userId,
+          amount: CHRISTMAS_POINTS,
+          source: 'BADGE_CLAIM',
+          sourceId: CHRISTMAS_BADGE_ID
         });
       }
     

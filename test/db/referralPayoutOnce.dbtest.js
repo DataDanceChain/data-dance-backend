@@ -71,7 +71,7 @@ const points = (name) => prisma.point.findMany({ where: { userId: id(name) }, se
 const total = async (name) => Number((await prisma.user.findUnique({ where: { id: id(name) }, select: { totalPoints: true } })).totalPoints);
 
 describe('referral payouts happen once under concurrency (Postgres)', () => {
-  const users = ['up', 'inv', 'vee', 'mdInv', 'mdVee'];
+  const users = ['up', 'inv', 'vee', 'mdInv', 'mdVee', 'claim'];
 
   before(async () => {
     for (const n of users) await user(n);
@@ -89,6 +89,36 @@ describe('referral payouts happen once under concurrency (Postgres)', () => {
     await prisma.$executeRawUnsafe('DELETE FROM "Referral" WHERE id LIKE $1', `${RUN}-%`);
     await prisma.user.deleteMany({ where: { id: { in: ids } } });
     await prisma.$disconnect();
+  });
+
+  it('parallel claims cannot pay the same legacy referral tasks twice', async () => {
+    const userId = id('claim');
+    const awardId = 'referral-rewards';
+    const taskIds = [1, 2].map(level => `referral-${level}-${RUN}`);
+    const createdAward = await prisma.award.createMany({
+      data: [{ id: awardId, title: RUN, description: RUN }], skipDuplicates: true,
+    });
+    try {
+      await prisma.task.createMany({
+        data: taskIds.map((taskId, i) => ({ id: taskId, awardId, title: RUN, points: i + 1 })),
+      });
+      await prisma.userTask.createMany({
+        data: taskIds.map(taskId => ({ userId, taskId, status: 'LIVE' })),
+      });
+      const results = await Promise.allSettled(
+        Array.from({ length: PARALLEL }, () => referralService.claimReferralRewards(userId)),
+      );
+      assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+      for (const r of results) {
+        if (r.status === 'rejected') assert.match(r.reason.message, /No referral rewards to claim/);
+      }
+      assert.deepEqual((await points('claim')).map(row => row.sourceId).sort(), taskIds);
+      assert.equal(await total('claim'), 3);
+    } finally {
+      await prisma.userTask.deleteMany({ where: { userId, taskId: { in: taskIds } } });
+      await prisma.task.deleteMany({ where: { id: { in: taskIds }, title: RUN } });
+      if (createdAward.count) await prisma.award.deleteMany({ where: { id: awardId, title: RUN } });
+    }
   });
 
   it('parallel upload triggers pay the direct bonus, upline share, boost and referral-1 once', async () => {

@@ -41,10 +41,11 @@ async function user(name, totalPoints) {
   );
 }
 async function point(owner, rowId, amount, source, createdAt, sourceId = null) {
-  await prisma.$executeRawUnsafe(
-    'INSERT INTO "Point"(id, "userId", amount, source, "sourceId", "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, $6)',
-    rowId, id(owner), amount, source, sourceId, createdAt,
-  );
+  // Write via the same UTC DateTime binding as the ledger. Raw SQL casts
+  // timestamptz to timestamp using the database server's local timezone.
+  await prisma.point.create({ data: {
+    id: rowId, userId: id(owner), amount, source, sourceId, createdAt, updatedAt: createdAt,
+  } });
 }
 
 const page = (owner, query) => runReadOnly('partner GET /partner/tge/points/history (dbtest)', async () => {
