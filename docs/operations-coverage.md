@@ -1,6 +1,6 @@
 # Private operations checks
 
-The [engineering ledger](https://github.com/DataDanceChain/data-dance-frontend/blob/qa/ddc-core-1222/docs/WALLET_TEST_ROLLOUT.md) tracks rollout. Run these checks inside the operating environment. Do not export source logs, credentials, identifiers or results to public Status.
+The [engineering ledger](https://github.com/DataDanceChain/data-dance-frontend/blob/main/docs/WALLET_TEST_ROLLOUT.md) tracks rollout. Run these checks inside the operating environment. Do not export source logs, credentials, identifiers or results to public Status.
 
 ## Read one closed reporting window
 
@@ -14,10 +14,14 @@ node scripts/operations-snapshot.js --reconcile </dev/null
 - The first command groups HTTP outcomes and latency, collection evidence and observed wallet stages. Linux host readings are local snapshots. Omit --linux elsewhere.
 - The second uses the existing Prisma database configuration. Run off peak with a read-only role on an isolated copy first. See [points](points-reconciliation.md) before configuring an opening balance cohort. Commerce checks compare invoices, payments and orders. Review currency and fulfillment gaps with Commerce before any repair.
 - Exit 1 means unavailable checks. Exit 2 requests review. On zero inspect missing groups, unverified cohorts and invalid input counters before accepting the result. Empty inputs cannot prove health. Check data freshness separately.
-- [IPDEX fee health](https://github.com/ipdexvip/ipdex-backend-v1/blob/qa/ddc-governance-1222/scripts/fee-events.md) runs within IPDEX. Verify delivery separately from amount completeness.
+- [IPDEX fee health](https://github.com/ipdexvip/ipdex-backend-v1/blob/main/scripts/fee-events.md) runs within IPDEX. Verify delivery separately from amount completeness.
 
 ## Rollout
 
 Test the API before enabling VITE_DDC_OPERATION_TIMING=1 in a QA Wallet build. POST /api/app/operation-timing accepts anonymous observations. Missing receipts stay unknown. Only verified chain state establishes finality. Never grant credit or trigger payment from an observation. Roll back by disabling the flag in the next build, retaining backward-compatible ingestion for installed clients. Stop operator checks independently.
 
 These commands do not schedule jobs, deliver alerts or mutate business records. Before enabling automation, verify deadlines, database load, stale input detection, alert delivery and rollback with the release owner. Partner readiness and installed client versions require separate end-to-end evidence.
+
+## Consistent private accounting snapshot
+
+Run `psql -X -qAt -v ON_ERROR_STOP=1 < scripts/ledger-live-check.sql` through the existing read-only operator connection. Check the database and readOnly result before interpreting the output. Discard partial output on timeout. The script runs under one repeatable snapshot then rolls back. No opening cohort is assumed. A balance difference without a proven opening remains unverified. Check UTC storage before interpreting the last 24 hours of point movements. Payment, invoice and order checks overlap. Multiple review flags can describe one transaction. Coverage is limited to Point, PurchaseOrder, Invoice and Payment. IPDEX provider settlement and delivery require independent evidence.
