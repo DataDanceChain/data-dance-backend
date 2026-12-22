@@ -238,3 +238,27 @@ Install guard.py, db_perf.cjs, login_alerts.py alongside the current login_repor
 The timer checks every 15 minutes. Read the private sign-in report or journalctl -u ddc-login-guard. Only aggregate results go to /run/ddc-login-guard/current.json. An unavailable snapshot is marked stale after 25 minutes. The guard compares adjacent 6h and 24h windows ending 30 minutes before the quarter-hour, skips unclassified releases and does not combine percentiles. Per side require 30 attempts for rates, 20 timings for P50 and 50 for P90. Alert on at least 10 percentage points and three standard errors, or 25% and at least 1s overall or 500ms per stage. Separate worker HTTP cohorts count 201 new and 200 returning over up to 6h since deployment. Alert on 3 server errors or median above 750/500ms respectively with 10 samples. These are requests, not unique users.
 
 The query guard inspects plans without running user lookups, checks required indexes and samples current database waits. A sequential plan is a risk, not proof of a specific slow request. Shorter completed queries may be missed. Inspect each warning transition in the system journal. No external notifications or identity data are sent.
+
+### Private callback and session diagnostics
+
+Deploy the readers before the collector and update clients last. Existing events
+without the new fields remain valid. Keep updated readers through rollback until
+the new records have aged out of the reporting window.
+
+- `callbackEvidence` counts Web flows. `timeout` is an explicit connector or login
+  timeout on a flow with return evidence. `lateSuccess` and `lateFailure` describe
+  its final outcome after connector timeout. `noCallback` means a dispatch with no
+  recorded reply by a terminal or the 20-minute watermark. Open observations
+  remain pending. Device signals during the wait can overlap and do not assign
+  responsibility. Successful `authReply`, `authReplyFailed` and
+  `authReplyTimedOut` include only measured pairs. A reply after a terminal
+  counts as `afterTerminal` and never changes the original outcome.
+- Native retries remain one login. If a retry marker or second attempt is
+  present, exclude native pairs and observed wait rather than joining attempts.
+- `deliveryRows` counts diagnostic hints attached to later deliveries once per
+  flow and stage. It cannot count losses with no later delivery. Request IDs for
+  profile, OTP and account responses stay only in private collector logs.
+- `sessionRows` is independent of sign-in attempts. The guard compares matching
+  platform, channel, version and entry in complete windows. Verification errors
+  and restoration timeouts use 30+ starts per window. Timing comparisons need
+  20+ samples per window. Missing observations do not imply an explicit failure.

@@ -308,3 +308,67 @@ class NativeLifecycle(unittest.TestCase):
         self.assertEqual(row['counts'],{'noTerminal':8})
         self.assertEqual(row['breakdown'],{'nativeAfterReturn':4,'nativeAwaitReturn':4})
         self.assertEqual([t['steps'][-1][1] for t in row['traces']],[1007,1006,1005])
+
+    def test_private_reply_evidence_has_separate_failure_and_timeout_denominators(self):
+        sent = 'provider_return_dispatch_sent'
+        callback = 'provider_return_callback_received'
+        timer = 'provider_return_connector_timeout'
+        def make(n, *names):
+            return record(*(event(n, k, T+i*100, release=RELEASE, channel='web3auth_email')
+                            for i, k in enumerate(('login_action', sent, *names))))
+        lines = [make(0, timer, callback, 'wallet_ready'), make(1, timer, callback, 'login_failed'),
+                 make(2, 'login_timeout', callback), make(3, 'login_failed'),
+                 make(4), make(5, callback, callback, 'login_failed')]
+        state, reasons = report.read(lines, T, T+m.WAIT, [RELEASE])
+        public = report.PublicDay(T)
+        row, = report.reduce(state,reasons,T,T+m.WAIT,T+m.WAIT,report.HOUR,(None,)*3,public)['rows']
+        self.assertEqual(row['counts'], {'success':1,'failed':3,'timedOut':1,'noTerminal':1})
+        self.assertEqual(row['callbackEvidence'], {'dispatch':5,'received':3,'timeout':3,
+            'lateSuccess':1,'lateFailure':1,'afterTerminal':1,'noCallback':2,'ambiguous':1})
+        self.assertEqual(row['phaseMedians']['authReply'], [1,200])
+        self.assertEqual(row['phaseMedians']['authReplyFailed'], [1,200])
+        self.assertEqual(row['phaseMedians']['authReplyTimedOut'], [1,200])
+        self.assertNotIn('authReplyFailed', json.dumps(public.export()))
+        self.assertEqual(rows([make(4)],asof=T+500)[0]['callbackEvidence'], {'dispatch':1,'pending':1})
+
+    def test_attempt_two_prevents_cross_pairing_even_if_retry_mark_lost(self):
+        for platform in ('android', 'ios'):
+            meta = dict(platform=platform, release=RELEASE, channel='google')
+            def mark(name, offset, **kwargs):
+                return event(1,name,T+offset,**meta,**kwargs)
+            line = record(mark('login_action',0), mark('native_sdk_start',10,attempt=1),
+                          mark('native_connect_start',20,attempt=1),
+                          mark('native_callback_received',200,attempt=1),
+                          mark('native_connect_return',400,attempt=2),mark('wallet_ready',450))
+            state,reasons = report.read([line],T,T+m.WAIT,[RELEASE])
+            row, = report.reduce(state,reasons,T,T+m.WAIT,T+m.WAIT,report.HOUR,(None,)*3)['rows']
+            self.assertEqual(row['counts'], {'success': 1})
+            self.assertEqual(row['samples'], 0)
+            self.assertNotIn('callbackToSdk',row['phaseMedians'])
+            self.assertNotIn('native_connect_start→native_connect_return',state.reduce(T+m.WAIT)[0][0]['spans'])
+
+    def test_otp_and_account_request_hints_stay_private_and_delivery_is_replay_safe(self):
+        request = 'adb90128-3328-4942-aeef-a021c18d22c4'
+        before = [event(1,k,T+i,channel='email_otp',release=RELEASE)
+                  for i,k in enumerate(['login_action','otp_send_done','otp_verify_done',
+                                        'login_account_response','wallet_ready'])]
+        retry = [dict(x,requestId=request) for x in before[1:4]]
+        retry[0]['delivery'] = 'limited'
+        state,reasons = report.read([record(*before),record(*retry),record(*retry)],T,T+m.WAIT,[RELEASE])
+        out = report.reduce(state,reasons,T,T+m.WAIT,T+m.WAIT,report.HOUR,(None,)*3)
+        self.assertEqual(out['invalidEvents'],0)
+        self.assertEqual(out['rows'],rows([record(*before)]))
+        self.assertEqual(out['deliveryRows'][0]['counts'], {'limited':1})
+        self.assertNotIn(request, str(vars(state))+json.dumps(out))
+        state.prune(T+1)
+        self.assertFalse(state.delivery)
+
+    def test_wait_signals_only_within_dispatch_and_reply(self):
+        def sample(n, offset):
+            return record(*(event(n,k,T+delta,release=RELEASE) for k,delta in [
+                ('login_action',0), ('provider_return_dispatch_sent',5),
+                ('provider_return_wait_offline', offset), ('provider_return_wait_stalled',offset),
+                ('provider_return_callback_received',500), ('wallet_ready',550)]))
+        row, = rows([sample(1,1),sample(2,350),sample(3,520)])
+        self.assertEqual(row['callbackEvidence'],{'dispatch':3, 'received':3, 'offlineSeen':1, 'longTaskSeen':1})
+        self.assertEqual(row['phaseMedians']['authReply'],[3,495])

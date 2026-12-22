@@ -207,6 +207,49 @@ def collect_session(events, start, end, bucket, filters, counts, spans):
         sample('restore_start', stage)
 
 
+def callback_evidence(events, at, status, stop, counts):
+    # Connector timeout is a recoverable signal. Only a login terminal
+    # determines the outcome. Never infer a timeout from a missing callback.
+    sent = 'provider_return_dispatch_sent'
+    reply = 'provider_return_callback_received'
+    timer = 'provider_return_connector_timeout'
+    if not {sent, reply, timer}.intersection(events):
+        return False
+    relevant = {sent, reply, timer, 'provider_return_navigation'}.intersection(events)
+    if status == 'invalid' or any(events[k][2] or not at <= events[k][0][0] <= at + m.WAIT
+                                  for k in relevant):
+        counts['ambiguous'] += 1
+        return False
+    if timer in events and events[timer][0][0] <= stop:
+        counts['timeout'] += 1
+        if status in ('success', 'redirectSuccess'):
+            counts['lateSuccess'] += 1
+        elif status == 'failed':
+            counts['lateFailure'] += 1
+    elif status == 'timedOut':
+        counts['timeout'] += 1
+    if sent not in events or events[sent][0][0] > stop:
+        counts['missingDispatch'] += 1
+        return False
+    counts['dispatch'] += 1
+    # A correlated device observation, not a root-cause diagnosis.
+    until = min(stop, events[reply][0][0]) if reply in events else stop
+    for marker, label in (('provider_return_wait_offline', 'offlineSeen'),
+                          ('provider_return_wait_stalled', 'longTaskSeen')):
+        if marker in events and not events[marker][2] and events[sent][0][0] <= events[marker][0][0] <= until:
+            counts[label] += 1
+    if reply not in events:
+        counts['pending' if status == 'pending' else 'noCallback'] += 1
+        return False
+    if events[reply][0][0] < events[sent][0][0]:
+        counts['ambiguous'] += 1
+        return False
+    counts['received'] += 1
+    if events[reply][0][0] > stop:
+        counts['afterTerminal'] += 1
+    return True
+
+
 def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
     groups = defaultdict(Counter)
     details = defaultdict(Counter)
@@ -216,9 +259,16 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
     breakdown = defaultdict(Counter)
     offsets = defaultdict(lambda: defaultdict(list))
     traces = defaultdict(list)
+    callbacks = defaultdict(Counter)
+    deliveries = defaultdict(Counter)
     session_counts = defaultdict(Counter)
     session_spans = defaultdict(lambda: defaultdict(list))
     for flow, events in state.flows.items():
+        for stage, (reported, signal) in state.delivery.get(flow, {}).items():
+            (_, p, c, _, r), _, uncertain = events[stage]
+            if not uncertain and start <= reported < end and not any(
+                    selected and value not in selected for selected, value in zip(filters, (p, c, r))):
+                deliveries[start + (reported - start) // bucket * bucket, p, c, r][signal] += 1
         if m.RESUME.intersection(events):
             session = {k: v for k, v in events.items() if k in m.RESUME}
             events = {k: v for k, v in events.items() if k not in m.RESUME}
@@ -246,6 +296,11 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
         groups[key][status] += 1
         measurements = {}
         stop = events[term][0][0] if term else at + m.WAIT
+        paired = platform == 'web' and callback_evidence(events, at, status, stop, callbacks[key])
+        if paired and status in ('failed', 'timedOut'):
+            ms = events['provider_return_callback_received'][0][0] - events['provider_return_dispatch_sent'][0][0]
+            phases[key]['authReplyFailed' if status == 'failed' else 'authReplyTimedOut'].append(ms)
+        retried = flow in state.retried
         def sample(label, left, right):
             a, b = events.get(left), events.get(right)
             if a and b and not a[2] and not b[2] and at <= a[0][0] <= b[0][0] <= stop:
@@ -255,6 +310,10 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
             sample('otpVerify', 'otp_verify_start', 'otp_verify_done')
         if status in ('success', 'redirectSuccess'):
             for label, left, right in PAIRS:
+                if label == 'authReply' and not paired:
+                    continue
+                if retried and (left.startswith('native_') or right.startswith('native_')):
+                    continue
                 if label == 'homeRender' and platform not in ('ios', 'android'):
                     continue
                 a, b = events.get(left), events.get(right)
@@ -263,7 +322,7 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
         if status == 'success':
             sample('login', 'login_action', term)
             sample('providerToReady', 'provider_return', term)
-            wait = m.observed_wait(events, channel, term)
+            wait = None if retried else m.observed_wait(events, channel, term)
             if wait is not None:
                 waits[key].append(wait)
                 measurements['observed'] = wait
@@ -309,6 +368,8 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
             samples.sort(key=lambda pair: pair[0], reverse=True)
             del samples[3:]
         if platform in ('ios', 'android') and status != 'invalid':
+            if retried and 'native_connect_start' in events:
+                native[key]['retryTimingExcluded'] += 1
             native[key].update(native_evidence(events, at, stop, status))
         breakdown[key].update(flags)
         if public is not None:
@@ -324,7 +385,7 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
         time, platform, channel, release = key
         values = sorted(waits[key])
         rows.append(dict(start=m.date(time), end=m.date(min(time + bucket, end)), platform=platform,
-                         channel=channel, release=release, nativeEvidence=native[key], breakdown=breakdown[key], attempts=sum(counts.values()), counts=counts,
+                         channel=channel, release=release, callbackEvidence=callbacks[key], nativeEvidence=native[key], breakdown=breakdown[key], attempts=sum(counts.values()), counts=counts,
                          samples=len(values), p50Ms=statistics.median(values) if values else None,
                          p90Ms=values[math.ceil(.9 * len(values)) - 1] if len(values) >= 20 else None,
                          stageStats={name: [len(items), statistics.median(items)]
@@ -341,7 +402,12 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
              phaseMedians={label: [len(items), statistics.median(items)]
                            for label, items in session_spans[t,p,c,r,entry].items()})
         for (t,p,c,r,entry), counts in sorted(session_counts.items())]
+    delivery_rows = [
+        dict(start=m.date(t), end=m.date(min(t + bucket, end)), platform=p, channel=c, release=r,
+             counts=counts)
+        for (t,p,c,r), counts in sorted(deliveries.items())]
     return dict(start=m.date(start), end=m.date(end), asOf=m.date(asof), sessionRows=session_rows,
+                deliveryRows=delivery_rows,
                 firstLog=m.date(state.first_log), partial=state.first_log > start,
                 invalidEvents=state.invalid_rows, rows=rows)
 

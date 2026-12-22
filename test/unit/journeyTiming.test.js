@@ -238,3 +238,36 @@ test('request hints only correlate session results and never accept other data',
   }
   assert.equal(logged.length, 1);
 });
+
+test('replayed batches accept bounded delivery hints, native attempts and private request IDs', async () => {
+  const { send, logged } = fixture();
+  const flow = randomUUID(), at = Date.now(), release = 'a'.repeat(40);
+  const base = { platform: 'android', flow, at, release, stage: 'native_connect_start' };
+  const batch = [
+    { ...base, attempt: 1, delivery: 'network' },
+    { ...base, attempt: 2, delivery: 'rejected' },
+    { ...base, stage: 'native_retry_started', attempt: 2, delivery: 'limited' },
+    { ...base, stage: 'login_action', delivery: 'server' },
+    ...['otp_send_done', 'otp_verify_done', 'login_account_response'].map(stage =>
+      ({ ...base, platform: 'web', stage, requestId: randomUUID() })),
+  ];
+  await send(JSON.stringify(batch)).expect(204);
+  for (const invalid of [{ attempt: '2' }, { attempt: true }, { attempt: 3 },
+    { attempt: 1, stage: 'login_action' }, { attempt: 1, stage: 'native_retry_started' },
+    { attempt: 2, stage: 'native_first_timeout' }, { delivery: 'arbitrary' },
+    { requestId: randomUUID(), stage: 'otp_send_start' }]) {
+    await send(JSON.stringify([{ ...base, ...invalid }])).expect(400);
+  }
+  assert.deepEqual(logged, [batch]);
+});
+
+test('device wait observations are Web-only and versioned', async () => {
+  const { send } = fixture();
+  const flow = randomUUID(), at = Date.now();
+  const batch = ['provider_return_wait_offline', 'provider_return_wait_stalled'].map(stage =>
+    ({ flow, stage, at, release: 'a'.repeat(40), platform: 'web' }));
+  await send(JSON.stringify(batch)).expect(204);
+  for (const invalid of [{ platform: 'ios' }, { release: 'a'.repeat(7) }]) {
+    await send(JSON.stringify(batch.map(e => ({ ...e, ...invalid })))).expect(400);
+  }
+});

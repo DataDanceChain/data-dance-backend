@@ -94,3 +94,20 @@ class AlertTests(unittest.TestCase):
                        dict(data(), invalidEvents=1), dict(data(), asOf=m.date(T+2*SPAN+m.WAIT-1))]:
             with self.assertRaises(ValueError):
                 login_alerts.evaluate(report, 6)
+
+    def test_separate_session_alerts_and_version_boundaries(self):
+        current = data()
+        current['sessionRows'] = [
+            row(i, channel='unknown', entry='session_start',
+                counts={'session_start':100,'session_error':30*i,'restore_start':50,'restore_timeout':20*i},
+                phaseMedians={'session_start→session_verified':[40,1000+1000*i],
+                              'restore_start→restore_ready':[19,1000+2000*i]})
+            for i in (0,1)]
+        out = login_alerts.evaluate(current,6)
+        self.assertEqual({a['metric'] for a in out['alerts']},
+                         {'session_start_verifyP50Ms','session_start_session_errorRate',
+                          'session_start_restore_timeoutRate'})
+        for field, changed in [('entry','session_retry'), ('release','b'*40), ('platform','ios')]:
+            changed_data = dict(current,sessionRows=[current['sessionRows'][0],
+                                dict(current['sessionRows'][1],**{field:changed})])
+            self.assertFalse(login_alerts.evaluate(changed_data,6)['alerts'])

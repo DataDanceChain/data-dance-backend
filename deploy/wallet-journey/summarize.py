@@ -84,7 +84,7 @@ RETURN = (
 )
 LOGIN += tuple(('provider_return_' + a, 'provider_return_' + b) for a, b in RETURN)
 EXTRA = {'provider_return_' + s for s in (
-    'session_request_unknown', 'ws_resource_unknown', 'sdk_failed', 'connector_failed',
+    'wait_offline', 'wait_stalled', 'session_request_unknown', 'ws_resource_unknown', 'sdk_failed', 'connector_failed',
     'auth_errored', 'auth_restore_failed', 'embed_failed')}
 PLANET = (
     ('open_tap', 'popup_reserved'), ('open_tap', 'ticket_ready'),
@@ -112,6 +112,8 @@ SESSION_STARTS = {'session_start', 'session_retry', 'session_reconnect'}
 SESSION_RESULTS = {'session_verified', 'session_denied', 'session_error'}
 RESTORE_RESULTS = {'restore_ready', 'restore_timeout', 'restore_mismatch', 'restore_unavailable', 'restore_cancelled'}
 RESUME = SESSION_STARTS | SESSION_RESULTS | RESTORE_RESULTS | {'session_preview', 'session_home', 'restore_start'}
+REQUEST_RESULTS = SESSION_RESULTS | {'otp_send_done', 'otp_verify_done', 'login_account_response'}
+DELIVERY = {'network', 'rejected', 'limited', 'server'}
 STAGES = (RESUME | LIFECYCLE | {p for pair in LOGIN + PLANET for p in pair} |
           set(TERMINALS['login']) | set(TERMINALS['planetHandoff']) | {'login_backgrounded'} | EXTRA)
 OUTCOMES = ('success', 'redirectSuccess', 'failed', 'cancelled', 'timedOut', 'incomplete', 'pending', 'invalid')
@@ -137,7 +139,7 @@ WAIT_PAIRS = {
 def observed_wait(events, channel, terminal):
     # A lower bound for complete flows only. Never add overlapping spans,
     # or pretend the whole interval prior to our first return signal is system time.
-    if channel == 'other':
+    if channel == 'other' or 'native_retry_started' in events:
         return None  # May include user choice in the SDK modal before popup open.
     mode = ('email_otp' if channel == 'email_otp' else
             'native' if 'native_connect_start' in events else
@@ -179,6 +181,8 @@ def dist(values, missing, invalid):
 class Journeys:
     def __init__(self, releases):
         self.flows = {}
+        self.delivery = {}
+        self.retried = set()
         self.releases = list(releases)
         self.first_log = None
         self.invalid_rows = 0
@@ -214,12 +218,21 @@ class Journeys:
             self.event(event, received)
 
     def event(self, e, received):
-        # The request hint belongs only in private raw logs. Drop it before
-        # deduplication, keeping the normalized event and report shapes unchanged.
-        if (isinstance(e, dict) and isinstance(e.get('stage'), str) and e['stage'] in SESSION_RESULTS
-                and isinstance(e.get('requestId'), str) and FLOW.fullmatch(e['requestId'])):
+        # Optional metadata must not alter a replayed stage or reveal request
+        # IDs in derived reports. Unknown or illegal fields still fail validation.
+        signal = attempt = None
+        if isinstance(e, dict) and isinstance(e.get('stage'), str) and e.keys() & {'requestId','delivery','attempt'}:
             e = e.copy()
-            del e['requestId']
+            stage = e['stage']
+            if stage in REQUEST_RESULTS and isinstance(e.get('requestId'), str) and FLOW.fullmatch(e['requestId']):
+                del e['requestId']
+            if isinstance(e.get('delivery'), str) and e['delivery'] in DELIVERY:
+                signal = e.pop('delivery')
+            if (stage.startswith('native_') and e.get('platform') in ('android', 'ios')
+                    and type(e.get('attempt')) is int and e['attempt'] in (1, 2)
+                    and (stage != 'native_retry_started' or e['attempt'] == 2)
+                    and (not stage.startswith('native_first_') or e['attempt'] == 1)):
+                attempt = e.pop('attempt')
         if not (isinstance(e, dict) and REQUIRED <= e.keys() <= REQUIRED | OPTIONAL and
                 isinstance(e['flow'], str) and FLOW.fullmatch(e['flow']) and
                 isinstance(e['stage'], str) and e['stage'] in STAGES and
@@ -241,6 +254,10 @@ class Journeys:
             self.dropped += 1
             return
         record = self.flows.setdefault(flow, {})
+        if signal:
+            self.delivery.setdefault(flow, {}).setdefault(stage, (received, signal))
+        if attempt == 2 or stage == 'native_retry_started':
+            self.retried.add(flow)
         raw_release = e.get('release')
         matches = [release for release in self.releases if raw_release and release.startswith(raw_release)]
         release = matches[0] if len(matches) == 1 else 'unrecognized' if raw_release else 'unknown'
@@ -259,6 +276,8 @@ class Journeys:
             if all(received < since for _, received, _ in events.values()):
                 self.event_slots -= len(events)
                 del self.flows[flow]
+                self.delivery.pop(flow, None)
+                self.retried.discard(flow)
 
     def reduce(self, now, previous_at=None):
         since = now - WINDOW
@@ -266,7 +285,7 @@ class Journeys:
         groups = defaultdict(lambda: {'started': 0, 'outcomes': Counter(), 'signals': Counter(), 'spans': defaultdict(
             lambda: {'values': [], 'missing': 0, 'invalid': 0}), 'coldOnly': 0})
         fresh = 0
-        for events in self.flows.values():
+        for flow, events in self.flows.items():
             # Background events can outlive a successful login. They must not
             # affect its dimensions, classification or measured waiting.
             if RESUME.intersection(events):
@@ -352,7 +371,7 @@ class Journeys:
                 if timeout and not timeout[2] and outcome in ('success', 'redirectSuccess') and at <= timeout[0][0] <= terminal_at:
                     g['signals']['recoveredAfterConnectorTimeout'] += 1
                 if outcome in ('success', 'redirectSuccess'):
-                    wait = observed_wait(events, channel, stage)
+                    wait = None if flow in self.retried else observed_wait(events, channel, stage)
                     metric = g['spans']['observedWait→' + stage]
                     navigation = events.get('provider_return_navigation')
                     if wait is None and navigation and navigation[2]:
@@ -365,6 +384,8 @@ class Journeys:
                     else:
                         metric['values'].append(wait)
             for a, b in spans:
+                if flow in self.retried and (a.startswith('native_') or b.startswith('native_')):
+                    continue
                 if kind == 'planetHandoff' and b in ('planet_assets_ready', 'planet_invite_ready') and finals and b != stage:
                     continue
                 if a not in events:

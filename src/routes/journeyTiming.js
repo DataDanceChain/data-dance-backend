@@ -12,6 +12,7 @@ const popupStages = new Set([
   'provider_popup_open', 'provider_popup_finished', 'provider_social_resolved',
 ]);
 const sessionStages = new Set([
+  'provider_return_wait_offline', 'provider_return_wait_stalled',
   'provider_return_frame_start', 'provider_return_frame_ready',
   'provider_return_dispatch_sent', 'provider_return_callback_received',
   'provider_return_result_received', 'provider_return_tokens_stored',
@@ -65,7 +66,9 @@ const failureStages = new Set(['login_failed', 'login_timeout', 'login_incomplet
 const failureReasons = new Set(['cancelled', 'timeout', 'connection', 'incomplete', 'provider', 'identity', 'account',
   'unexpected', 'invalidEmail', 'invalidCode', 'unavailable', 'rateLimit', 'offline']);
 const failurePhases = new Set(['provider', 'identity', 'account', 'return', 'otp_send', 'otp_verify']);
-const allowedKeys = new Set([...requiredKeys, 'channel', 'visibility', 'release', 'reason', 'phase', 'requestId']);
+const requestResults = new Set([...profileResults, 'otp_send_done', 'otp_verify_done', 'login_account_response']);
+const deliverySignals = new Set(['network', 'rejected', 'limited', 'server']);
+const allowedKeys = new Set([...requiredKeys, 'channel', 'visibility', 'release', 'reason', 'phase', 'requestId', 'attempt', 'delivery']);
 
 function validEvent(event, now) {
   return event !== null && typeof event === 'object' &&
@@ -76,8 +79,13 @@ function validEvent(event, now) {
     typeof event.flow === 'string' && flowId.test(event.flow) &&
     ((!Object.hasOwn(event, 'reason') && !Object.hasOwn(event, 'phase')) ||
       (failureStages.has(event.stage) && failureReasons.has(event.reason) && failurePhases.has(event.phase))) &&
-    // Untrusted /users/me correlation hint, never an authenticated identity.
-    (!Object.hasOwn(event, 'requestId') || (profileResults.has(event.stage) &&
+    (!Object.hasOwn(event, 'delivery') || deliverySignals.has(event.delivery)) &&
+    (!Object.hasOwn(event, 'attempt') || (nativeStages.has(event.stage) &&
+      (event.attempt === 1 || event.attempt === 2) &&
+      (event.stage !== 'native_retry_started' || event.attempt === 2) &&
+      (!event.stage.startsWith('native_first_') || event.attempt === 1))) &&
+    // Untrusted correlation hint, never an authenticated identity.
+    (!Object.hasOwn(event, 'requestId') || (requestResults.has(event.stage) &&
       typeof event.requestId === 'string' && flowId.test(event.requestId))) &&
     stages.has(event.stage) && platforms.has(event.platform) &&
     (!resumeStages.has(event.stage) || (channels.has(event.channel) && visibilities.has(event.visibility) &&

@@ -17,7 +17,7 @@ import login_report as report
 import summarize as m
 
 OUTCOMES = set(m.TERMINALS['login'].values()) | {'invalid', 'pending', 'noTerminal'}
-PHASES = {'otpSend', 'otpVerify'} | {key for key, _, _ in report.PAIRS if key != 'hidden'}
+PHASES = {'otpSend', 'otpVerify', 'authReplyFailed', 'authReplyTimedOut'} | {key for key, _, _ in report.PAIRS if key != 'hidden'}
 
 
 def require(condition):
@@ -35,6 +35,58 @@ def timings(row):
     for key in sorted(PHASES.intersection(row.get('phaseP90', {}))):
         n, value = row['phaseP90'][key]
         yield key + 'P90Ms', n, value
+
+
+def compare_sessions(rows, start, mid, end, comparisons, skipped, alerts):
+    # Never mix cold verification, manual retry, reconnect and interactive Home.
+    # Guard supplies full-window rows, so no averaging of precomputed medians.
+    pairs = defaultdict(dict)
+    for row in rows:
+        key = row['platform'], row['channel'], row['release'], row['entry']
+        require(key[0] in m.PLATFORMS and key[1] in m.CHANNELS and key[3] in m.SESSION_STARTS | {'session_home'})
+        window = m.parse_date(row['start']), m.parse_date(row['end'])
+        if window not in ((start, mid), (mid, end)) or not m.RELEASE.fullmatch(key[2]):
+            skipped['unpairedSessionRows'] += 1
+            continue
+        require(window[0] not in pairs[key])
+        pairs[key][window[0]] = row
+    for (platform, channel, release, entry), windows in sorted(pairs.items()):
+        if len(windows) != 2:
+            skipped['unpairedSessions'] += 1
+            continue
+        old, new = windows[start], windows[mid]
+        def warn(metric, n, a, b):
+            alerts.append(dict(platform=platform, channel=channel, release=release,
+                               metric=entry + '_' + metric, previousN=n[0], currentN=n[1],
+                               previous=round(a, 6), current=round(b, 6)))
+        for source, result in ((entry, 'session_error'), ('restore_start', 'restore_timeout')):
+            if source == 'session_home':
+                continue
+            n = [r['counts'].get(source, 0) for r in (old, new)]
+            errors = [r['counts'].get(result, 0) for r in (old, new)]
+            require(all(type(v) is int and v >= 0 for v in n + errors))
+            if min(n) < 30 or any(e > total for e, total in zip(errors, n)):
+                skipped['smallOrIncompleteSessionRates'] += 1
+                continue
+            comparisons['sessionRates'] += 1
+            a, b = [e / total for e, total in zip(errors, n)]
+            pooled = sum(errors) / sum(n)
+            if b - a >= max(.10, 3 * math.sqrt(pooled * (1 - pooled) * (1/n[0] + 1/n[1]))):
+                warn(result + 'Rate', n, a, b)
+        for label, span in [('verify', entry+'→session_verified'), ('home', entry+'→session_home'),
+                            ('restore', 'restore_start→restore_ready')]:
+            values = [r['phaseMedians'].get(span) for r in (old, new)]
+            if not all(values):
+                continue
+            (n0, a), (n1, b) = values
+            require(all(type(v) is int and v >= 0 for v in (n0,n1))
+                    and all(type(v) in (int,float) and 0 <= v <= m.WAIT for v in (a,b)))
+            if min(n0, n1) < 20:
+                skipped['smallSessionTimings'] += 1
+                continue
+            comparisons['sessionTimings'] += 1
+            if b >= 1.25 * a and b - a >= 500:
+                warn(label + 'P50Ms', (n0,n1), a, b)
 
 
 def evaluate(report_data, hours=24):
@@ -111,6 +163,7 @@ def evaluate(report_data, hours=24):
             comparisons['timings'] += 1
             if new >= 1.25 * old and new - old >= (1000 if metric in ('p50Ms', 'p90Ms') else 500):
                 alert(metric, a, b, old, new)
+    compare_sessions(report_data.get('sessionRows', []), start, mid, end, comparisons, skipped, alerts)
     return dict(start=m.date(mid), end=m.date(end), previousStart=m.date(start), asOf=m.date(asof),
                 comparisons=dict(comparisons), skipped=dict(skipped), alerts=alerts)
 
