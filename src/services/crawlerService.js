@@ -1,3 +1,4 @@
+const pointsLedger = require('./pointsLedger');
 const prisma = require('../utils/prisma');
 const { createLogger } = require('../utils/logger');
 const crypto = require('crypto');
@@ -559,16 +560,25 @@ async function uploadCrawlerData(data, userId) {
     preValidatedItems.length = 0;
     preValidatedItems.push(...review.accepted);
     
-    if (preValidatedItems.length === 0) {
+    // Both clients receive one decision per submitted record. Build the receipt before
+    // commit so a lost or repeated decision cannot silently accompany an award.
+    function receipt(sourceLimits, duplicates, uploadedCount = 0, pointsEarned = 0) {
+      const duplicateDetails = duplicates.concat(validationErrors);
+      const positions = new Set(duplicateDetails.map(row => row.index));
+      if (positions.size !== duplicateDetails.length || uploadedCount + positions.size !== data.length ||
+          duplicateDetails.some(row => !Number.isInteger(row.index) || row.index < 0 || row.index >= data.length)) {
+        throw new Error('Inconsistent upload receipt');
+      }
       return {
-        sourceLimits: await readSourceLimits(prisma, userId, sources),
-        uploadedCount: 0,
-        duplicatesCount: 0,
-        duplicateDetails: validationErrors,
-        qualityReports: [],
-        pointsEarned: 0,
-        message: CRAWLER_MESSAGES.NO_VALID_DATA
+        sourceLimits, uploadedCount, duplicatesCount: duplicates.length,
+        duplicateDetails, qualityReports: [], pointsEarned,
+        message: preValidatedItems.length ? CRAWLER_MESSAGES.SUCCESS_MESSAGE(uploadedCount, pointsEarned)
+          : CRAWLER_MESSAGES.NO_VALID_DATA
       };
+    }
+
+    if (preValidatedItems.length === 0) {
+      return receipt(await readSourceLimits(prisma, userId, sources), []);
     }
 
     const stayRules = await resolveStayBonusRules();
@@ -691,21 +701,8 @@ async function uploadCrawlerData(data, userId) {
       
       console.log(CRAWLER_MESSAGES.DEDUP_RESULT(validItems.length, duplicates.length));
       
-      if (validItems.length === 0) {
-        return {
-          sourceLimits,
-          uploadedCount: 0,
-          duplicatesCount: duplicates.length,
-          duplicateDetails: duplicates.concat(validationErrors || []),
-          qualityReports: [],
-          pointsEarned: 0,
-          insertedCount: 0,
-          validItems: [],
-          duplicates,
-          validationErrors: validationErrors || []
-        };
-      }
-      
+      if (validItems.length === 0) return receipt(sourceLimits, duplicates);
+
       // Resolve (source, taskId) -> CrawlerTask for each item; support optional item.taskId for correct task
       const taskKey = (source, templateTaskId) => `${source}:${templateTaskId || ''}`;
       const tasksByKey = {};
@@ -741,6 +738,11 @@ async function uploadCrawlerData(data, userId) {
           ? item.taskId
           : null;
         const task = await getOrCreateTask(item.source, templateTaskId);
+        if (!task) {
+          validationErrors.push({
+            index: item.originalIndex, reason: 'source_unavailable', reasonText: 'No matching collection task'
+          });
+        }
         itemTasks.push(task);
       }
 
@@ -763,18 +765,8 @@ async function uploadCrawlerData(data, userId) {
         userId
       }));
 
-      if (insertData.length === 0) {
-        return {
-          sourceLimits,
-          insertedCount: 0,
-          validItems: [],
-          duplicates,
-          pointsEarned: 0,
-          validationErrors
-        };
-      }
+      if (insertData.length === 0) return receipt(sourceLimits, duplicates);
 
-      // Insert data with skipDuplicates to handle race conditions
       await tx.crawlerData.createMany({
         data: insertData,
         skipDuplicates: true
@@ -875,20 +867,11 @@ async function uploadCrawlerData(data, userId) {
 
       // Calculate and award points
       if (actualPointsEarned > 0) {
-        // Update user total points
-        await tx.user.update({
-          where: { id: userId },
-          data: { totalPoints: { increment: actualPointsEarned } }
-        });
-
-        // Create point record
-        await tx.point.create({
-          data: {
-            userId,
-            amount: actualPointsEarned,
-            source: 'crawler',
-            sourceId: 'data_upload'
-          }
+        await pointsLedger.credit(tx, {
+          userId,
+          amount: actualPointsEarned,
+          source: 'crawler',
+          sourceId: 'data_upload'
         });
 
         // Distribute upline rewards for the crawler points
@@ -896,6 +879,7 @@ async function uploadCrawlerData(data, userId) {
           await distributeUplineRewards(userId, actualPointsEarned, tx, 'crawler_data_upload');
           logger.info('Upline distribution completed for crawler data');
         } catch (distributionError) {
+          if (distributionError instanceof pointsLedger.LedgerWriteError) throw distributionError;
           // Distribution failure should not affect the main task completion
           logger.error('Upline distribution failed for crawler data');
           // Continue execution without throwing
@@ -903,17 +887,11 @@ async function uploadCrawlerData(data, userId) {
       }
 
       if (summerBonusPoints > 0) {
-        await tx.user.update({
-          where: { id: userId },
-          data: { totalPoints: { increment: summerBonusPoints } },
-        });
-        await tx.point.create({
-          data: {
-            userId,
-            amount: summerBonusPoints,
-            source: POINT_SOURCE_SUMMER_TRAVEL_BONUS,
-            sourceId: stayRules?.campaignId || 'summer_travel_2026',
-          },
+        await pointsLedger.credit(tx, {
+          userId,
+          amount: summerBonusPoints,
+          source: POINT_SOURCE_SUMMER_TRAVEL_BONUS,
+          sourceId: stayRules?.campaignId || 'summer_travel_2026',
         });
         logger.info('Stay bonus upload awarded');
       }
@@ -926,26 +904,18 @@ async function uploadCrawlerData(data, userId) {
           logger.info('Connect campaign boost awarded');
         }
       } catch (boostError) {
+        if (boostError instanceof pointsLedger.LedgerWriteError) throw boostError;
         logger.error('Connect campaign boost failed');
       }
 
-      return { 
-        sourceLimits,
-        insertedCount: actualInserted,
-        validItems,
-        duplicates,
-        pointsEarned: actualPointsEarned + summerBonusPoints + connectBoostPoints,
-        summerBonusPoints,
-        connectBoostPoints,
-        validationErrors
-      };
+      return receipt(sourceLimits, duplicates, actualInserted, actualPointsEarned + summerBonusPoints + connectBoostPoints);
     }, {
       isolationLevel: 'Serializable' // Prevent concurrent transactions from interfering
     });
 
-    console.log(CRAWLER_MESSAGES.UPLOAD_SUCCESS(result.insertedCount, result.pointsEarned));
+    console.log(CRAWLER_MESSAGES.UPLOAD_SUCCESS(result.uploadedCount, result.pointsEarned));
 
-    if (result.insertedCount > 0) {
+    if (result.uploadedCount > 0) {
       try {
         const { onInviteeFirstValidUpload } = require('./referralService');
         await onInviteeFirstValidUpload(userId);
@@ -954,16 +924,7 @@ async function uploadCrawlerData(data, userId) {
       }
     }
 
-    return {
-      sourceLimits: result.sourceLimits,
-      uploadedCount: result.insertedCount,
-      duplicatesCount: result.duplicates.length,
-      duplicateDetails: result.duplicates.concat(result.validationErrors),
-      qualityReports: [],
-      pointsEarned: result.pointsEarned,
-      message: CRAWLER_MESSAGES.SUCCESS_MESSAGE(result.insertedCount, result.pointsEarned)
-    };
-
+    return result;
   } catch (error) {
     logger.error('Connect storage operation failed', {
       reason: ['P2034', 'P2024', 'P1001'].includes(error.code) ? error.code : 'other'

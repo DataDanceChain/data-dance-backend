@@ -1,3 +1,4 @@
+const pointsLedger = require('./pointsLedger');
 const prisma = require('../utils/prisma');
 const businessRules = require('../../config/business-rules.json');
 const { createLogger } = require('../utils/logger');
@@ -107,20 +108,11 @@ async function distributeUplineRewards(userId, baseRewardAmount, tx, sourceTaskI
         finalReward: uplineReward
       });
 
-      // Add total points for upline
-      await tx.user.update({
-        where: { id: referrerId },
-        data: { totalPoints: { increment: uplineReward } },
-      });
-      
-      // Create detailed point source record for upline for tracking
-      const pointRecord = await tx.point.create({
-        data: {
-          userId: referrerId,
-          amount: uplineReward,
-          source: 'upline_reward', // Mark as "upline reward"
-          sourceId: sourceTaskId || userId, // Record original task ID or user ID that triggered distribution
-        },
+      const { point: pointRecord } = await pointsLedger.credit(tx, {
+        userId: referrerId,
+        amount: uplineReward,
+        source: 'upline_reward', // Mark as "upline reward"
+        sourceId: sourceTaskId || userId, // Record original task ID or user ID that triggered distribution
       });
 
       // Record distribution details

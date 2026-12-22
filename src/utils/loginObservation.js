@@ -1,4 +1,5 @@
 'use strict';
+const observation = require('./requestObservation');
 const { performance } = require('node:perf_hooks');
 const paths = new Set(['/api/auth/web3auth-login', '/api/auth/email-code/send',
   '/api/auth/email-code/verify', '/api/auth/email-bind/send', '/api/auth/email-bind/verify',
@@ -34,8 +35,7 @@ function observe(req, res, logger, now = () => performance.now()) {
     const lastPhase = last;
     tick(null);
     const status = interrupted && !res.headersSent ? null : res.statusCode;
-    const outcome = interrupted ? 'interrupted' : status >= 500 ? 'server_error'
-      : status === 429 ? 'throttled' : status >= 400 ? 'rejected' : status >= 300 ? 'redirect' : 'ok';
+    const outcome = observation.outcome(status, interrupted);
     const build = process.env.DDC_RELEASE_SHA || '';
     logger.info(interrupted ? 'Request interrupted' : 'Request completed', {
       reqId: req.reqId, method: req.method, url, status, duration: offset,
@@ -43,8 +43,7 @@ function observe(req, res, logger, now = () => performance.now()) {
       release: /^[0-9a-f]{40}$/.test(build) ? build : 'unknown',
     });
   }
-  res.once('finish', () => done(false));
-  res.once('close', () => done(!res.writableFinished));
+  observation.onEnd(res, done);
   return true;
 }
 module.exports = { observe, stage, loginPath };

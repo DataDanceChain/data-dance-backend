@@ -1,3 +1,4 @@
+const observation = require('./requestObservation');
 const winston = require('winston');
 
 // ---------------------------------------------------------------------------
@@ -245,17 +246,18 @@ function createLogger(module) {
   logger.requestLogger = (req, res, next) => {
     if (require('./loginObservation').observe(req, res, logger)) return next();
     if (require('./connectObservation').observe(req, res, logger)) return next();
-    const start = Date.now();
-    res.on('finish', () => {
-      const duration = Date.now() - start;
+    const start = performance.now();
+    observation.onEnd(res, interrupted => {
+      const duration = Math.max(0, Math.round(performance.now() - start));
+      const status = interrupted && !res.headersSent ? null : res.statusCode;
+      const summary = { service: observation.group(req), outcome: observation.outcome(status, interrupted),
+        status, duration, method: req.method, reqId: req.reqId };
+      if (interrupted) return logger.info('Request interrupted', summary);
       logger.info('Request completed', {
-        reqId: req.reqId,
+        ...summary,
         // Claimed by the caller, never our key. Present only when one was sent.
         ...(req.upstreamRequestId ? { upstreamRequestId: req.upstreamRequestId } : {}),
-        method: req.method,
         url: redactUrl(req.originalUrl || req.url),
-        status: res.statusCode,
-        duration,
         ip: req.ip,
         userId: req.user?.id
       });

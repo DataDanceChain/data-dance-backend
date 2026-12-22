@@ -1,3 +1,4 @@
+const pointsLedger = require('./pointsLedger');
 const prisma = require('../utils/prisma');
 const assetService = require('./assetService');
 const xService = require('./xService'); // New: use xService
@@ -779,19 +780,11 @@ async function getTasksByAward(userId, awardId) {
                 }
               });
               
-              // Award 5 points for badge
-              await tx.user.update({
-                where: { id: userId },
-                data: { totalPoints: { increment: CHRISTMAS_POINTS } }
-              });
-              
-              await tx.point.create({
-                data: {
-                  userId,
-                  amount: CHRISTMAS_POINTS,
-                  source: 'BADGE_CLAIM',
-                  sourceId: CHRISTMAS_BADGE_ID
-                }
+              await pointsLedger.credit(tx, {
+                userId,
+                amount: CHRISTMAS_POINTS,
+                source: 'BADGE_CLAIM',
+                sourceId: CHRISTMAS_BADGE_ID
               });
               
               // Create notification
@@ -964,15 +957,11 @@ async function claimTask(userId, taskId) {
       }
 
       // 发放积分流水，并同步 User.totalPoints（与 Point 账簿一致）
-      await tx.point.create({ data: {
+      await pointsLedger.credit(tx, {
         userId,
         amount: pointsAwarded,
         source: 'TASK_CLAIM',
         sourceId: taskId
-      }});
-      await tx.user.update({
-        where: { id: userId },
-        data: { totalPoints: { increment: pointsAwarded } },
       });
 
       // 新增: 处理上级分润奖励（所有任务都享受分润）
@@ -987,6 +976,7 @@ async function claimTask(userId, taskId) {
           distributionResult
         });
       } catch (distributionError) {
+        if (distributionError instanceof pointsLedger.LedgerWriteError) throw distributionError;
         // 分润失败不影响主任务完成，但需要记录错误
         logger.error('上级分润处理失败', {
           userId,
@@ -1057,19 +1047,11 @@ async function claimTask(userId, taskId) {
                   }
                 });
                 
-                // Award 5 points for badge
-                await tx.user.update({
-                  where: { id: userId },
-                  data: { totalPoints: { increment: CHRISTMAS_POINTS } }
-                });
-                
-                await tx.point.create({
-                  data: {
-                    userId,
-                    amount: CHRISTMAS_POINTS,
-                    source: 'BADGE_CLAIM',
-                    sourceId: CHRISTMAS_BADGE_ID
-                  }
+                await pointsLedger.credit(tx, {
+                  userId,
+                  amount: CHRISTMAS_POINTS,
+                  source: 'BADGE_CLAIM',
+                  sourceId: CHRISTMAS_BADGE_ID
                 });
                 
                 // Create notification
@@ -1088,6 +1070,7 @@ async function claimTask(userId, taskId) {
             }
           }
         } catch (badgeError) {
+          if (badgeError instanceof pointsLedger.LedgerWriteError) throw badgeError;
           // Badge auto-claim failure should not affect task claim
           logger.error('Failed to auto-claim Christmas badge', {
             userId,

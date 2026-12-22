@@ -1,3 +1,4 @@
+const pointsLedger = require('../services/pointsLedger');
 const { walletPoint } = require('../utils/walletPoint');
 const bcrypt = require('bcryptjs');
 const prisma = require('../utils/prisma');
@@ -617,18 +618,11 @@ exports.verifyXFollow = async (req, res) => {
               }
             });
             
-            await tx.user.update({
-              where: { id: userId },
-              data: { totalPoints: { increment: CHRISTMAS_POINTS } }
-            });
-            
-            await tx.point.create({
-              data: {
-                userId,
-                amount: CHRISTMAS_POINTS,
-                source: 'BADGE_CLAIM',
-                sourceId: CHRISTMAS_BADGE_ID
-              }
+            await pointsLedger.credit(tx, {
+              userId,
+              amount: CHRISTMAS_POINTS,
+              source: 'BADGE_CLAIM',
+              sourceId: CHRISTMAS_BADGE_ID
             });
             
             await tx.notification.create({
@@ -786,18 +780,11 @@ exports.verifyTelegramJoin = async (req, res) => {
               }
             });
             
-            await tx.user.update({
-              where: { id: userId },
-              data: { totalPoints: { increment: CHRISTMAS_POINTS } }
-            });
-            
-            await tx.point.create({
-              data: {
-                userId,
-                amount: CHRISTMAS_POINTS,
-                source: 'BADGE_CLAIM',
-                sourceId: CHRISTMAS_BADGE_ID
-              }
+            await pointsLedger.credit(tx, {
+              userId,
+              amount: CHRISTMAS_POINTS,
+              source: 'BADGE_CLAIM',
+              sourceId: CHRISTMAS_BADGE_ID
             });
             
             await tx.notification.create({
@@ -969,23 +956,11 @@ exports.claimChristmasWelcomeBonus = async (req, res) => {
         throw new Error('ALREADY_CLAIMED');
       }
 
-      // 更新用户总积分
-      const updatedUser = await tx.user.update({
-        where: { id: userId },
-        data: {
-          totalPoints: { increment: POINTS_AWARDED }
-        },
-        select: { totalPoints: true }
-      });
-
-      // 创建积分记录
-      const pointRecord = await tx.point.create({
-        data: {
-          userId,
-          amount: POINTS_AWARDED,
-          source: SOURCE,
-          sourceId: 'christmas_welcome_bonus_2024'
-        }
+      const { user: updatedUser, point: pointRecord } = await pointsLedger.credit(tx, {
+        userId,
+        amount: POINTS_AWARDED,
+        source: SOURCE,
+        sourceId: 'christmas_welcome_bonus_2024'
       });
 
       return {

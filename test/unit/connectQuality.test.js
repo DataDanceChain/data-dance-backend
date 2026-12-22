@@ -73,14 +73,19 @@ test('quality report separates empty pages, reader gaps and legacy requests with
   assert(!JSON.stringify(wallet).includes('private'));
 });
 
-test('observer caps volume by peer and rejects unwanted preflight permissions', async () => {
+test('observer caps volume by peer and rejects unwanted preflight permissions', async (t) => {
   const app = express();
   const ext = 'chrome-extension://mhekgooiknpnbaopphacekjpmkppplmc';
   app.use(endpoint, connectTiming(()=>{}, {NODE_ENV:'production'}));
-  const preflight = await request(app).options(endpoint).set('Origin',ext).expect(204);
+  // One listener for the burst. Reopening a listener per request can reuse
+  // a port whose previous keepalive connection is still closing.
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await require('node:events').once(server, 'listening');
+  const preflight = await request(server).options(endpoint).set('Origin',ext).expect(204);
   assert.equal(preflight.headers['access-control-allow-headers'],'Content-Type');
   assert.equal(preflight.headers['access-control-allow-credentials'],undefined);
-  const send = () => request(app).post(endpoint).set('Origin',origin).send(stage);
+  const send = () => request(server).post(endpoint).set('Origin',origin).send(stage);
   const now = Date.now;
   try {
     Date.now = () => 10_000;
