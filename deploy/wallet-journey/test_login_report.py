@@ -23,6 +23,40 @@ def rows(lines, filters=(None, None, None), asof=T + m.WAIT):
 
 class ReportTests(unittest.TestCase):
 
+    def test_session_rows_are_private_and_never_create_login_attempts(self):
+        request = 'adb90128-3328-4942-aeef-a021c18d22c4'
+        def mark(n, stage, delta=0, **meta):
+            return event(n, stage, T + delta, platform='android', release=RELEASE,
+                         channel='unknown', visibility='visible', **meta)
+
+        lines = [record(mark(1, 'login_action'), mark(1, 'wallet_ready', 30))]
+        baseline = rows(lines)
+        for n, entry, result in [(2, 'session_start', 'session_verified'),
+                                 (3, 'session_retry', 'session_error'),
+                                 (4, 'session_reconnect', 'session_denied')]:
+            lines.append(record(mark(n, entry), mark(n, 'session_preview', 5),
+                                mark(n, result, 20, requestId=request)))
+        for n, outcome in enumerate(sorted(m.RESTORE_RESULTS), 5):
+            lines.append(record(mark(n, 'session_start'), mark(n, 'session_verified', 30),
+                                mark(n, 'session_home', 50), mark(n, 'restore_start', 60),
+                                mark(n, outcome, 160)))
+        lines.append(record(mark(1, 'session_home', 30), mark(1, 'restore_start', 40),
+                            mark(1, 'restore_ready', 55)))
+        lines.append(lines[-1])
+        state, reasons = report.read(lines, T, T + m.WAIT, [RELEASE])
+        out = report.reduce(state, reasons, T, T + m.WAIT, T + m.WAIT, report.HOUR, (None,)*3)
+        self.assertEqual(out['invalidEvents'], 0)
+        self.assertNotIn(request, str(state.flows) + json.dumps(out))
+        self.assertEqual(out['rows'], baseline)
+        self.assertEqual(sum(row['started'] for row in state.reduce(T + m.WAIT)[0]), 1)
+        by_entry = {row['entry']:row for row in out['sessionRows']}
+        self.assertEqual(by_entry['session_home']['phaseMedians']['restore_start→restore_ready'], [1, 15])
+        self.assertEqual(by_entry['session_retry']['counts']['session_error'], 1)
+        self.assertEqual(by_entry['session_reconnect']['counts']['session_denied'], 1)
+        self.assertEqual(by_entry['session_start']['phaseMedians']['session_start→session_preview'], [1, 5])
+        for outcome in m.RESTORE_RESULTS:
+            self.assertEqual(by_entry['session_start']['phaseMedians']['restore_start→' + outcome], [1, 100])
+
     def test_first_rejection_is_not_a_terminal(self):
         for platform in ('android', 'ios'):
 

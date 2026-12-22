@@ -205,3 +205,36 @@ test('native first errors and retry markers accept only released native builds a
   }
   assert.equal(logged.length,2);
 });
+
+test('private session diagnostics require a typed anonymous release event', async () => {
+  const { send, logged } = fixture();
+  const flow = randomUUID();
+  const base = { flow, stage: 'session_start', platform: 'web', at: Date.now(),
+    release: 'a'.repeat(40), visibility: 'visible', channel: 'unknown' };
+  const cold = ['session_start', 'session_retry', 'session_reconnect', 'session_preview',
+    'session_verified', 'session_denied', 'session_error', 'session_home'];
+  const native = ['restore_start', 'restore_ready', 'restore_timeout', 'restore_mismatch',
+    'restore_unavailable', 'restore_cancelled'];
+  await send(JSON.stringify(cold.map(stage => ({ ...base, stage })))).expect(204);
+  await send(JSON.stringify(native.map(stage => ({ ...base, stage, platform: 'android' })))).expect(204);
+  for (const bad of [{ release: 'a'.repeat(7) }, { visibility: undefined }, { channel: undefined },
+    { address: 'private' }, { reason: 'timeout', phase: 'account' }, { stage: 'session_private' }]) {
+    await send(JSON.stringify([{ ...base, ...bad }])).expect(400);
+  }
+  await send(JSON.stringify([base]), 'https://dataplanet.cc').expect(403);
+  assert.equal(logged.length, 2);
+});
+
+test('request hints only correlate session results and never accept other data', async () => {
+  const { send, logged } = fixture();
+  const e = { flow: randomUUID(), at: Date.now(), stage: 'session_verified', platform: 'ios',
+    release: 'b'.repeat(40), visibility: 'visible', channel: 'unknown', requestId: randomUUID() };
+  const results = ['session_verified', 'session_denied', 'session_error'].map(stage => ({ ...e, stage }));
+  await send(JSON.stringify(results)).expect(204);
+  assert.deepEqual(timingLog(logged[0]), { events: results });
+  for (const bad of [{ stage: 'wallet_ready' }, { stage: 'restore_ready' }, { requestId: e.requestId.toUpperCase() },
+    { requestId: [e.requestId] }, { requestId: 'account@example.com' }]) {
+    await send(JSON.stringify([{ ...e, ...bad }])).expect(400);
+  }
+  assert.equal(logged.length, 1);
+});

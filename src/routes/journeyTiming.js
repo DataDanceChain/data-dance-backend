@@ -39,7 +39,14 @@ const returnStages = new Set([
   'provider_return_auth_errored', 'provider_return_auth_restore_failed',
   'provider_return_page_hidden', 'provider_return_page_visible',
 ]);
+const profileResults = new Set(['session_verified', 'session_error', 'session_denied']);
+const resumeStages = new Set([
+  'session_start', 'session_retry', 'session_reconnect', 'session_preview', ...profileResults,
+  'session_home', 'restore_start', 'restore_ready',
+  'restore_timeout', 'restore_mismatch', 'restore_unavailable', 'restore_cancelled',
+]);
 const stages = new Set([
+  ...resumeStages,
   ...nativeStages, ...planetStages,
   ...returnStages,
   'login_start', 'login_action', 'provider_return', 'account_ready', 'wallet_ready', 'login_failed',
@@ -58,7 +65,7 @@ const failureStages = new Set(['login_failed', 'login_timeout', 'login_incomplet
 const failureReasons = new Set(['cancelled', 'timeout', 'connection', 'incomplete', 'provider', 'identity', 'account',
   'unexpected', 'invalidEmail', 'invalidCode', 'unavailable', 'rateLimit', 'offline']);
 const failurePhases = new Set(['provider', 'identity', 'account', 'return', 'otp_send', 'otp_verify']);
-const allowedKeys = new Set([...requiredKeys, 'channel', 'visibility', 'release', 'reason', 'phase']);
+const allowedKeys = new Set([...requiredKeys, 'channel', 'visibility', 'release', 'reason', 'phase', 'requestId']);
 
 function validEvent(event, now) {
   return event !== null && typeof event === 'object' &&
@@ -69,7 +76,12 @@ function validEvent(event, now) {
     typeof event.flow === 'string' && flowId.test(event.flow) &&
     ((!Object.hasOwn(event, 'reason') && !Object.hasOwn(event, 'phase')) ||
       (failureStages.has(event.stage) && failureReasons.has(event.reason) && failurePhases.has(event.phase))) &&
+    // Untrusted /users/me correlation hint, never an authenticated identity.
+    (!Object.hasOwn(event, 'requestId') || (profileResults.has(event.stage) &&
+      typeof event.requestId === 'string' && flowId.test(event.requestId))) &&
     stages.has(event.stage) && platforms.has(event.platform) &&
+    (!resumeStages.has(event.stage) || (channels.has(event.channel) && visibilities.has(event.visibility) &&
+      /^[0-9a-f]{40}$/.test(event.release ?? ''))) &&
     (!returnStages.has(event.stage) || event.platform === 'web') &&
     (!nativeStages.has(event.stage) || (event.platform !== 'web' && /^[0-9a-f]{40}$/.test(event.release ?? ''))) &&
     (!sessionStages.has(event.stage) || /^[0-9a-f]{40}$/.test(event.release ?? '')) &&

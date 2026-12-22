@@ -108,7 +108,11 @@ NATIVE_FIRST = {'native_first_' + reason for reason in (
 NATIVE_RETRY = NATIVE_FIRST | {'native_retry_started'}
 LIFECYCLE = NATIVE_RETRY | {'native_tab_created', 'native_callback_received', 'native_foreground', 'native_restart_seen',
              'native_profile_start', 'native_profile_done', 'native_session_start'}
-STAGES = (LIFECYCLE | {p for pair in LOGIN + PLANET for p in pair} |
+SESSION_STARTS = {'session_start', 'session_retry', 'session_reconnect'}
+SESSION_RESULTS = {'session_verified', 'session_denied', 'session_error'}
+RESTORE_RESULTS = {'restore_ready', 'restore_timeout', 'restore_mismatch', 'restore_unavailable', 'restore_cancelled'}
+RESUME = SESSION_STARTS | SESSION_RESULTS | RESTORE_RESULTS | {'session_preview', 'session_home', 'restore_start'}
+STAGES = (RESUME | LIFECYCLE | {p for pair in LOGIN + PLANET for p in pair} |
           set(TERMINALS['login']) | set(TERMINALS['planetHandoff']) | {'login_backgrounded'} | EXTRA)
 OUTCOMES = ('success', 'redirectSuccess', 'failed', 'cancelled', 'timedOut', 'incomplete', 'pending', 'invalid')
 
@@ -210,10 +214,18 @@ class Journeys:
             self.event(event, received)
 
     def event(self, e, received):
+        # The request hint belongs only in private raw logs. Drop it before
+        # deduplication, keeping the normalized event and report shapes unchanged.
+        if (isinstance(e, dict) and isinstance(e.get('stage'), str) and e['stage'] in SESSION_RESULTS
+                and isinstance(e.get('requestId'), str) and FLOW.fullmatch(e['requestId'])):
+            e = e.copy()
+            del e['requestId']
         if not (isinstance(e, dict) and REQUIRED <= e.keys() <= REQUIRED | OPTIONAL and
                 isinstance(e['flow'], str) and FLOW.fullmatch(e['flow']) and
                 isinstance(e['stage'], str) and e['stage'] in STAGES and
                 isinstance(e['platform'], str) and e['platform'] in PLATFORMS and
+                (e['stage'] not in RESUME or ('channel' in e and 'visibility' in e and
+                 isinstance(e.get('release'), str) and RELEASE.fullmatch(e['release']))) and
                 (e['stage'] not in LIFECYCLE or (e['platform'] != 'web' and
                  isinstance(e.get('release'), str) and RELEASE.fullmatch(e['release']))) and
                 type(e['at']) is int and received - WAIT <= e['at'] <= received + 120_000 and
@@ -255,6 +267,10 @@ class Journeys:
             lambda: {'values': [], 'missing': 0, 'invalid': 0}), 'coldOnly': 0})
         fresh = 0
         for events in self.flows.values():
+            # Background events can outlive a successful login. They must not
+            # affect its dimensions, classification or measured waiting.
+            if RESUME.intersection(events):
+                events = {name: data for name, data in events.items() if name not in RESUME}
             if 'open_tap' in events and ('login_start' in events or 'login_action' in events):
                 # The browser creates separate anonymous journeys for these intents.
                 # Never cross-pair one malformed identifier between them.

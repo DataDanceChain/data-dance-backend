@@ -172,6 +172,41 @@ def native_evidence(events, at, stop, status):
     return out
 
 
+def collect_session(events, start, end, bucket, filters, counts, spans):
+    # Cold verification and each retry have independent flows. Interactive
+    # logins can append session_home and restore events after wallet_ready.
+    starts = m.SESSION_STARTS.intersection(events)
+    if len(starts) > 1 or any(v[2] for v in events.values()):
+        return
+    entry = next(iter(starts), 'session_home')
+    if entry not in events or any(len(group.intersection(events)) > 1
+                                  for group in (m.SESSION_RESULTS, m.RESTORE_RESULTS)):
+        return
+    (at, platform, channel, _, release), receipt, _ = events[entry]
+    if not start <= receipt < end or any(selected and value not in selected
+            for selected, value in zip(filters, (platform, channel, release))):
+        return
+    if any((p, c, r) != (platform, channel, release) or not at <= t <= at + m.WAIT
+           for (t, p, c, _, r), _, _ in events.values()):
+        return
+    key = (start + (receipt - start) // bucket * bucket, platform, channel, release, entry)
+    counts[key].update(events.keys())
+
+    def sample(left, right):
+        if left in events and right in events:
+            duration = events[right][0][0] - events[left][0][0]
+            if duration >= 0:
+                spans[key][left + '→' + right].append(duration)
+
+    if starts:
+        for stage in ('session_preview', 'session_home', *sorted(m.SESSION_RESULTS)):
+            sample(entry, stage)
+        sample('session_verified', 'session_home')
+    sample('session_home', 'restore_start')
+    for stage in sorted(m.RESTORE_RESULTS):
+        sample('restore_start', stage)
+
+
 def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
     groups = defaultdict(Counter)
     details = defaultdict(Counter)
@@ -181,7 +216,14 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
     breakdown = defaultdict(Counter)
     offsets = defaultdict(lambda: defaultdict(list))
     traces = defaultdict(list)
+    session_counts = defaultdict(Counter)
+    session_spans = defaultdict(lambda: defaultdict(list))
     for flow, events in state.flows.items():
+        if m.RESUME.intersection(events):
+            session = {k: v for k, v in events.items() if k in m.RESUME}
+            events = {k: v for k, v in events.items() if k not in m.RESUME}
+            if 'open_tap' not in events:
+                collect_session(session, start, end, bucket, filters, session_counts, session_spans)
         if 'login_action' not in events or 'open_tap' in events:
             continue
         (at, platform, *_), receipt, ambiguous = events['login_action']
@@ -293,7 +335,13 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
                          phaseMedians={label: [len(items), statistics.median(items)]
                                        for label, items in phases[key].items()},
                          details=[[*k, n] for k, n in sorted(details[key].items())]))
-    return dict(start=m.date(start), end=m.date(end), asOf=m.date(asof),
+    session_rows = [
+        dict(start=m.date(t), end=m.date(min(t + bucket, end)), platform=p, channel=c, release=r,
+             entry=entry, counts=counts,
+             phaseMedians={label: [len(items), statistics.median(items)]
+                           for label, items in session_spans[t,p,c,r,entry].items()})
+        for (t,p,c,r,entry), counts in sorted(session_counts.items())]
+    return dict(start=m.date(start), end=m.date(end), asOf=m.date(asof), sessionRows=session_rows,
                 firstLog=m.date(state.first_log), partial=state.first_log > start,
                 invalidEvents=state.invalid_rows, rows=rows)
 
