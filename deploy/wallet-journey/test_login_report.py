@@ -329,6 +329,9 @@ class NativeLifecycle(unittest.TestCase):
         self.assertEqual(row['phaseMedians']['authReplyFailed'], [1,200])
         self.assertEqual(row['phaseMedians']['authReplyTimedOut'], [1,200])
         self.assertNotIn('authReplyFailed', json.dumps(public.export()))
+        values = public.summary('web','web3auth_email',-1)['timings']
+        self.assertEqual(values['authReplyUnsuccessful'],dict(n=1,p50Ms=200,minMs=200,maxMs=200))
+        self.assertEqual(values['authReply']['n'],1)
         self.assertEqual(rows([make(4)],asof=T+500)[0]['callbackEvidence'], {'dispatch':1,'pending':1})
 
     def test_attempt_two_prevents_cross_pairing_even_if_retry_mark_lost(self):

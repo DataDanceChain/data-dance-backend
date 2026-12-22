@@ -137,6 +137,8 @@ WAIT_PAIRS = {
 
 
 def observed_wait(events, channel, terminal):
+    if 'native_retry_started' in events:
+        return None  # An SDK start from attempt one cannot be paired with attempt two.
     # A lower bound for complete flows only. Never add overlapping spans,
     # or pretend the whole interval prior to our first return signal is system time.
     if channel == 'other' or 'native_retry_started' in events:

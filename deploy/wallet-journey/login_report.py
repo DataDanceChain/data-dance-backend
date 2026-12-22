@@ -300,6 +300,10 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
         if paired and status in ('failed', 'timedOut'):
             ms = events['provider_return_callback_received'][0][0] - events['provider_return_dispatch_sent'][0][0]
             phases[key]['authReplyFailed' if status == 'failed' else 'authReplyTimedOut'].append(ms)
+            # Publish only elapsed time through a callback that preceded the terminal.
+            # Never publish failure details, IDs or any pending/censored wait.
+            if events['provider_return_callback_received'][0][0] <= stop:
+                measurements['authReplyUnsuccessful'] = ms
         retried = flow in state.retried
         def sample(label, left, right):
             a, b = events.get(left), events.get(right)
@@ -451,7 +455,7 @@ BREAKDOWN = ('sendTimeout', 'verifyTimeout', 'otherOtpTimeout', 'nativeAwaitRetu
 # Keep login (wall clock) separate from observed and the overlapping stages.
 PUBLIC_TIMINGS = {
     'login', 'observed', 'providerToReady', 'otpSend', 'otpVerify', 'otpToAccount',
-    'authConnect', 'connectorFinish', 'authFrame', 'authReply', 'sessionFetch',
+    'authConnect', 'connectorFinish', 'authFrame', 'authReply', 'authReplyUnsuccessful', 'sessionFetch',
     'nativeSetup', 'tabCreation', 'callbackToSdk', 'identity', 'account', 'profile',
     'profileFetch', 'sessionCommit', 'homeRender',
 }
