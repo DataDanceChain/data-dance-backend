@@ -262,3 +262,30 @@ the new records have aged out of the reporting window.
   platform, channel, version and entry in complete windows. Verification errors
   and restoration timeouts use 30+ starts per window. Timing comparisons need
   20+ samples per window. Missing observations do not imply an explicit failure.
+
+### Paired client and server durations (private, read-only)
+
+Run in this directory on the approved host. Set COLLECTOR and API to the matching
+local containers and include the separate OTP worker only when used. Supply a
+complete UTC interval with padding for delayed client delivery. Stream once per
+container. Do not copy, print or persist source logs.
+
+```sh
+set -o pipefail
+{
+  for name in "$COLLECTOR" "$API" ${OTP:+"$OTP"}; do
+    docker logs --timestamps --since "$FROM" --until "$TO" "$name" 2>/dev/null || exit 1
+  done
+} | python3 -B request_join.py
+```
+
+Discard results on pipeline failure. Use a shorter interval if the bounded join
+exceeds capacity. Each stage groups 2xx and non-2xx responses separately.
+Values are [paired count, median milliseconds]. An empty group means no usable
+pairs. Collector IDs are untrusted diagnostic hints, never proof of identity.
+Require a unique client pair and exactly one completed API request with the same
+request ID, method and route. Reject repeated, reversed or inconsistent pairs.
+The residual outsideServerMs is computed per request and includes client work,
+transport, ingress and time before server instrumentation. SMTP is a subset of
+send handling. Only fields from the same request are included. Its overlapping
+spans must not be added together. This does not measure inbox delivery.
