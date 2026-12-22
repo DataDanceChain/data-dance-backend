@@ -23,3 +23,41 @@ class Guard(unittest.TestCase):
         p.stat.return_value.st_mtime=ops_report.time.time()-1
         p.read_text.return_value='{"at":"now","warnings":["test"],"login":{"comparisons":{}}, "database":{"plans":{}}}'
         self.assertEqual(ops_report.guard_summary(),{'at':'now','warnings':['test'],'comparable':False})
+
+class CurrentChecks(unittest.TestCase):
+    def check_rows(self, *rows):
+        from test_login_alerts import T, SPAN
+        return guard.current_checks(rows,T+2*SPAN,6)
+
+    def test_unpaired_slow_and_sparse(self):
+        from test_login_alerts import row
+        slow = dict(samples=50, p50Ms=8000, p90Ms=20000,
+                    phaseMedians={'authReply':[20,8000],'otpSend':[19,5000]})
+        out = self.check_rows(row(1, **slow))
+        self.assertEqual(len(out),3)
+        self.assertNotIn('private',str(out))
+        self.assertEqual(out,self.check_rows(row(0,**slow), row(1,**slow)))
+        self.assertFalse(self.check_rows(row(1,samples=19,p50Ms=11000,p90Ms=23000)))
+
+    def test_classification_and_missing_are_distinct(self):
+        from test_login_alerts import row
+        out = self.check_rows(row(1,channel='unknown', release='unrecognized',
+                                  counts=dict(failed=53,noTerminal=47)))
+        self.assertEqual(out['android/all/6h/unclassifiedFailures'],dict(hits=53,total=53))
+        self.assertEqual(out['android/all/6h/missing'],dict(hits=47,total=100))
+        self.assertEqual(out['android/all/6h/unclassifiedRelease']['hits'],100)
+        self.assertFalse(self.check_rows(row(1,counts=dict(cancelled=100))))
+        self.assertFalse(self.check_rows(row(1,attempts=29,counts=dict(noTerminal=29))))
+        self.assertNotIn('sensitive',str(self.check_rows(row(1,release='sensitive'))))
+
+    def test_recent_receipts_only(self):
+        from types import SimpleNamespace
+        state = SimpleNamespace(flows={})
+        now = 3*guard.HOUR
+        self.assertTrue(guard.stale_actions(state,now))
+        state.flows['private']={'login_action':(None,guard.HOUR,False)}
+        self.assertFalse(guard.stale_actions(state,now))
+        self.assertTrue(guard.stale_actions(state,now+1))
+        snap = dict(database={'status':'ok'},api=guard.api_summary([],0),
+                    login=dict(alerts=[], staleActions=True,currentChecks={'slow':{}}))
+        self.assertEqual(guard.signals(snap),['login_actions_stale_or_quiet','slow'])

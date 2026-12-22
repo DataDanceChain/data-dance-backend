@@ -1,6 +1,7 @@
 """Read-only login probes. Only aggregate results leave this process."""
 import json, os, re, subprocess, sys, time, statistics
 from pathlib import Path
+from collections import Counter, defaultdict
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import login_report as report
@@ -39,6 +40,69 @@ def api_warnings(api):
     return out
 
 
+# Review thresholds for mature current windows. Unlike regression comparisons,
+# these also work for new builds and chronically slow channels.
+LIMIT_MS = {'p50Ms': 8000, 'p90Ms': 20000, 'authReplyP50Ms': 8000,
+            'authReplyP90Ms': 15000, 'otpSendP50Ms': 5000, 'otpSendP90Ms': 10000}
+
+
+def current_checks(rows, end, hours):
+    by_platform = defaultdict(Counter)
+    findings = {}
+
+    def rate(prefix, label, hits, total):
+        if total >= 30 and hits * 5 >= total:
+            findings[prefix + label] = dict(hits=hits, total=total)
+
+    for row in rows:
+        # One whole bucket per cohort from report.reduce. Never join quantiles.
+        if m.parse_date(row['end']) != end:
+            continue
+        if m.parse_date(row['start']) != end - hours * HOUR:
+            raise ValueError('Expected a complete guard bucket')
+        platform, channel, release = row['platform'], row['channel'], row['release']
+        if platform not in m.PLATFORMS:
+            continue
+        counts = row['counts']
+        n = row['attempts'] - counts.get('invalid', 0)
+        missing = counts.get('noTerminal', 0)
+        failed = counts.get('failed', 0)
+        stats = by_platform[platform]
+        stats.update(attempts=n, missing=missing, failed=failed)
+        known_release = m.RELEASE.fullmatch(release)
+        if not known_release:
+            stats.update(unclassifiedRelease=n)
+        if channel not in m.CHANNELS - {'unknown', 'other'}:
+            stats.update(unclassified=n, unclassifiedFailures=failed)
+            continue
+        if not known_release:
+            continue
+        prefix = f'{platform}/{channel}/{release[:8]}/{hours}h/'
+        rate(prefix, 'missingTerminal', missing, n)
+        rate(prefix, 'absoluteErrors', failed + counts.get('timedOut', 0), n)
+        for key, samples, ms in login_alerts.timings(row):
+            if key not in LIMIT_MS:
+                continue
+            minimum = 50 if key.lower().endswith('p90ms') else 20
+            if samples >= minimum and ms >= LIMIT_MS[key]:
+                findings[prefix + 'slow_' + key] = dict(samples=samples, ms=ms)
+
+    for platform, counts in by_platform.items():
+        prefix = f'{platform}/all/{hours}h/'
+        for key in ('unclassified', 'unclassifiedRelease', 'missing'):
+            rate(prefix, key, counts[key], counts['attempts'])
+        rate(prefix, 'unclassifiedFailures', counts['unclassifiedFailures'], counts['failed'])
+    return findings
+
+
+def stale_actions(state, now):
+    # Collector receipt clock only. A quiet period cannot prove an outage.
+    return not any('login_action' in events and 'open_tap' not in events
+                   and not events['login_action'][2]
+                   and now - 2 * HOUR <= events['login_action'][1] <= now
+                   for events in state.flows.values())
+
+
 def collect(worker, now):
     if not re.fullmatch('ddcnew-wa-[0-9a-f]{7,40}-forward', worker):
         raise ValueError('unexpected worker')
@@ -67,13 +131,15 @@ def collect(worker, now):
         start = end - 48*HOUR
         versions = (ROOT/'releases.txt').read_text().split()
         state, reasons = report.read(report.logs(start-m.WAIT,now),start,now,versions)
-        result['login'] = {'comparisons':{}, 'alerts':[], 'windows':{}}
+        result['login'] = {'comparisons':{}, 'alerts':[], 'windows':{},
+                           'staleActions':stale_actions(state, now), 'currentChecks':{}}
         for hours in (6,24):
             data = report.reduce(state,reasons,end-hours*2*HOUR,end,now,hours*HOUR,(None,None,None))
             if data['partial'] and hours == 24:
                 result['login']['windows'][hours] = {'partial':True}
                 continue
             evaluated = login_alerts.evaluate(data,hours)
+            result['login']['currentChecks'].update(current_checks(data['rows'],end,hours))
             result['login']['windows'][hours] = evaluated
             if evaluated['comparisons']:
                 result['login']['comparisons'][hours] = evaluated['comparisons']
@@ -92,6 +158,9 @@ def signals(snapshot):
     if login is None:
         warnings.append('login_unavailable')
     else:
+        if login.get('staleActions'):
+            warnings.append('login_actions_stale_or_quiet')
+        warnings.extend(login.get('currentChecks', {}))
         for a in login['alerts']:
             warnings.append('/'.join((a['platform'],a['channel'],a['release'][:8],str(a['hours'])+'h',a['metric'])))
     return sorted(set(warnings))
