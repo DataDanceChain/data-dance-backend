@@ -5,9 +5,13 @@
  *
  *   APP_MIN_VERSION_IOS       e.g. 2.1.0. Unset or blank: minVersion is null (nobody is blocked).
  *   APP_MIN_VERSION_ANDROID   e.g. 2.1.0. Same, and it only counts together with the URL below.
+ *   APP_MIN_BUILD_IOS         optional, applies only if the installed version equals minVersion.
+ *   APP_MIN_BUILD_ANDROID     same, requires an effective Android minimum and a download URL.
  *   APP_STORE_URL_IOS         where an iOS App sends the user to update. Default: our App Store listing.
- *   APP_DOWNLOAD_URL_ANDROID  where an Android App sends the user to update: the APK file, or a page
- *                             that offers it. NO default: downloadUrl is null unless configured.
+ *   APP_DOWNLOAD_URL_ANDROID  official versioned APK. A Play URL cannot substitute for this field.
+ *   APP_LATEST_VERSION_ANDROID, APP_LATEST_BUILD_ANDROID  optional release shown by modern Apps.
+ *   APP_PLAY_STORE_URL_ANDROID enable only after verifying Play offers the same advertised release.
+ *   Confirm signed APK metadata, signer continuity and availability before setting either minimum.
  *
  * There is deliberately no Android default. The directory https://app.datadance.ai/downloads/
  * answers 403 (no index) and /downloads is the web app's HTML, so neither is a place to send a
@@ -34,7 +38,7 @@ function clean(value) {
   return String(value ?? '').trim();
 }
 
-function minVersion(env, variable, problems) {
+function readVersion(env, variable, problems) {
   const raw = clean(env[variable]);
   if (!raw) return null;
   if (VERSION_PATTERN.test(raw)) return raw;
@@ -64,40 +68,97 @@ function httpsUrl(env, variable, fallback, problems) {
   return fallback;
 }
 
+// Only newer clients compare builds, and only within the configured minimum version.
+// Omit the field entirely unless explicitly configured for an actionable version.
+function readBuild(env, variable, version, problems) {
+  const raw = clean(env[variable]);
+  if (!raw) return;
+  const value = Number(raw);
+  if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(value)) {
+    problems.push({ variables: [variable], detail: variable + ' requires a positive safe integer, ignored' });
+  } else if (!version) {
+    problems.push({ variables: [variable], detail: variable + ' requires an effective version, ignored' });
+  } else {
+    return value;
+  }
+}
+
+const PLAY_STORE = 'https://play.google.com/store/apps/details?id=ai.datadance.wallet';
+const APK = /^https:\/\/app\.datadance\.ai\/downloads\/datadance-wallet-((?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){1,3})(?:-([1-9]\d{0,9}))?\.apk$/;
+
+function compareVersions(left, right) {
+  const a = left.split('.').map(Number);
+  const b = right.split('.').map(Number);
+  for (let i = 0; i < 4; i++) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff) return diff;
+  }
+  return 0;
+}
+
+function androidPolicy(env, problems) {
+  const minVersion = readVersion(env, 'APP_MIN_VERSION_ANDROID', problems);
+  const latestVersion = readVersion(env, 'APP_LATEST_VERSION_ANDROID', problems);
+  const latestBuild = readBuild(env, 'APP_LATEST_BUILD_ANDROID', latestVersion, problems);
+  const store = clean(env.APP_PLAY_STORE_URL_ANDROID);
+  const raw = clean(env.APP_DOWNLOAD_URL_ANDROID);
+  const file = APK.exec(raw);
+  const valid = file && (!latestVersion || !compareVersions(file[1], latestVersion))
+    && (!latestBuild || !file[2] || Number(file[2]) === latestBuild);
+  const android = { minVersion: null, downloadUrl: valid ? raw : null };
+  if (!valid && (raw || minVersion)) {
+    const variables = minVersion ? ['APP_MIN_VERSION_ANDROID', 'APP_DOWNLOAD_URL_ANDROID'] : ['APP_DOWNLOAD_URL_ANDROID'];
+    const reason = !raw ? 'not set' : !isHttpsUrl(raw) ? 'not an https URL' : 'not an official APK matching the release';
+    problems.push({ variables, detail: variables.join(' / ') + ': APK ' + reason + '; ignoring Android minimum' });
+  }
+  // All existing clients understand only this pair. Play must never replace the APK target.
+  if (valid && minVersion) {
+    const diff = compareVersions(file[1], minVersion);
+    const minBuild = readBuild(env, 'APP_MIN_BUILD_ANDROID', minVersion, problems);
+    const build = latestBuild ?? (file[2] ? Number(file[2]) : undefined);
+    if (diff < 0 || (diff === 0 && minBuild && build !== undefined && build < minBuild)) {
+      problems.push({ variables: ['APP_MIN_VERSION_ANDROID', 'APP_DOWNLOAD_URL_ANDROID'],
+        detail: 'Android minimum exceeds the advertised release; ignoring minimum' });
+    } else {
+      android.minVersion = minVersion;
+      if (minBuild) android.minBuild = minBuild;
+    }
+  } else {
+    readBuild(env, 'APP_MIN_BUILD_ANDROID', null, problems);
+  }
+  if (store && (store !== PLAY_STORE || !latestVersion)) {
+    problems.push({ variables: ['APP_PLAY_STORE_URL_ANDROID'], detail: 'Wallet Play listing and explicit latest version required' });
+  } else if (store) {
+    android.playStoreUrl = store;
+  }
+  if (latestVersion && (android.downloadUrl || android.playStoreUrl)) {
+    android.latestVersion = latestVersion;
+    if (latestBuild) android.latestBuild = latestBuild;
+  } else if (latestVersion) {
+    problems.push({ variables: ['APP_LATEST_VERSION_ANDROID'], detail: 'No usable Android update channel; ignoring latest version' });
+  }
+  return android;
+}
+
 /**
  * The policy for one environment, plus every problem found in it. Pure: reads only `env`.
  *
- * @returns {{ policy: { ios: { minVersion: string|null, storeUrl: string },
- *                       android: { minVersion: string|null, downloadUrl: string|null } },
+ * @returns {{ policy: { ios: { minVersion: string|null, minBuild?: number, storeUrl: string },
+ *                       android: { minVersion: string|null, minBuild?: number, downloadUrl: string|null, latestVersion?: string, latestBuild?: number, playStoreUrl?: string } },
  *             problems: Array<{ variables: string[], detail: string, value?: string }> }}
  */
 function buildVersionPolicy(env = process.env) {
   const problems = [];
 
   const ios = {
-    minVersion: minVersion(env, 'APP_MIN_VERSION_IOS', problems),
+    minVersion: readVersion(env, 'APP_MIN_VERSION_IOS', problems),
     storeUrl: httpsUrl(env, 'APP_STORE_URL_IOS', DEFAULT_IOS_STORE_URL, problems),
   };
 
-  // Android has no default URL: null unless configured. A minimum with no usable URL to send the
-  // user to is dropped, and that is ONE warning naming both variables, not one per symptom.
-  let androidMin = minVersion(env, 'APP_MIN_VERSION_ANDROID', problems);
-  const rawUrl = clean(env.APP_DOWNLOAD_URL_ANDROID);
-  const urlIsSet = rawUrl !== '';
-  const downloadUrl = urlIsSet && isHttpsUrl(rawUrl) ? rawUrl : null;
-  if (androidMin && !downloadUrl) {
-    problems.push({
-      variables: ['APP_MIN_VERSION_ANDROID', 'APP_DOWNLOAD_URL_ANDROID'],
-      detail: 'APP_MIN_VERSION_ANDROID is set but APP_DOWNLOAD_URL_ANDROID is '
-        + `${urlIsSet ? 'not an https URL' : 'not set'}: the Android minimum is ignored (minVersion null), `
-        + 'because an update prompt needs somewhere to send the user',
-    });
-    androidMin = null;
-  } else if (urlIsSet && !downloadUrl) {
-    problems.push({ variables: ['APP_DOWNLOAD_URL_ANDROID'], detail: 'APP_DOWNLOAD_URL_ANDROID is not an https URL; ignored (downloadUrl null)' });
-  }
-
-  return { policy: { ios, android: { minVersion: androidMin, downloadUrl } }, problems };
+  const iosBuild = readBuild(env, 'APP_MIN_BUILD_IOS', ios.minVersion, problems);
+  if (iosBuild) ios.minBuild = iosBuild;
+  const android = androidPolicy(env, problems);
+  return { policy: { ios, android }, problems };
 }
 
 function defaultLog() {

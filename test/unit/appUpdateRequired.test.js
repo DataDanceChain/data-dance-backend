@@ -31,7 +31,7 @@ const EXTERNAL_ISS = 'https://authjs.web3auth.io';
 const VERIFIER = 'web3auth-google-sapphire-mainnet';
 const DEVNET_VERIFIER = 'web3auth-google-sapphire-devnet';
 const IOS_URL = 'https://apps.apple.com/app/id1000000001';
-const ANDROID_URL = 'https://downloads.example.test/datadance-9.9.9.apk';
+const ANDROID_URL = 'https://app.datadance.ai/downloads/datadance-wallet-9.9.9.apk';
 
 // Env first: the identity service asserts its config when the module is loaded. These are the
 // values at the cut (enforce, no legacy fallback); configure() below changes them per test.
@@ -533,14 +533,14 @@ describe('with both switches on, every other login answers exactly as before', (
 
 describe('the update links come from the environment', () => {
   it('APP_STORE_URL_IOS and APP_DOWNLOAD_URL_ANDROID, as GET /api/app/version-policy serves them', async () => {
-    configure({ links: { APP_STORE_URL_IOS: 'https://apps.apple.com/app/id2000000002', APP_DOWNLOAD_URL_ANDROID: 'https://dl.example.test/a.apk' } });
+    configure({ links: { APP_STORE_URL_IOS: 'https://apps.apple.com/app/id2000000002', APP_DOWNLOAD_URL_ANDROID: 'https://app.datadance.ai/downloads/datadance-wallet-3.0.0-45.apk' } });
     assertAppUpdateRequired(await post({ idToken: await retiredToken() }), {
       ios: 'https://apps.apple.com/app/id2000000002',
-      android: 'https://dl.example.test/a.apk',
+      android: 'https://app.datadance.ai/downloads/datadance-wallet-3.0.0-45.apk',
     });
     assertAppUpdateRequired(await post({}), {
       ios: 'https://apps.apple.com/app/id2000000002',
-      android: 'https://dl.example.test/a.apk',
+      android: 'https://app.datadance.ai/downloads/datadance-wallet-3.0.0-45.apk',
     });
   });
 

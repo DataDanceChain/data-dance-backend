@@ -51,6 +51,7 @@ function acceptCampaignCover(req, res, next) {
 router.post('/auth/login', rateLimiters.opsLogin, login);
 router.use(protectOps);
 router.use(restrictDemo);
+router.get('/app-usage', require('../controllers/opsAppUsage').getUsage);
 mount('get', '/links', trackedLinks.list);
 mount('post', '/links', trackedLinks.create);
 mount('get', '/links/:id', trackedLinks.detail);

@@ -126,6 +126,8 @@ app.use('/api/app/operation-timing', require('./routes/connectTiming').operation
   event => logger.info('wallet_operation_v1', event)));
 const { journeyTiming, timingLog } = require('./routes/journeyTiming');
 app.use('/api/app/journey-timing', journeyTiming(events => logger.info('wallet_journey_timing', timingLog(events))));
+// Keep authenticated telemetry out of the general body parser and access logs.
+app.use('/api/app/usage', require('./routes/appUsage').appUsage());
 app.use(cors(corsOptions));
 app.use('/sandbox', require('./routes/developerSandboxRoutes'));
 app.use(express.json({ limit: '20mb' }));
