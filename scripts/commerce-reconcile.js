@@ -20,7 +20,7 @@ async function reconcile(prisma) {
         count(*) FILTER (WHERE NOT incompatible AND received > total + 0.009) AS "overpaid"
       FROM (
         SELECT i.id, i.status, i.total, o.status AS "orderStatus",
-          (i.currency <> o.currency OR i.total::text IN ('NaN','Infinity','-Infinity') OR
+          (i.currency <> o.currency OR i.total <= 0 OR i.total::text IN ('NaN','Infinity','-Infinity') OR
            coalesce(bool_or(p.currency <> i.currency OR p.amount <= 0 OR
             p.amount::text IN ('NaN','Infinity','-Infinity') OR
             (p."orderId" IS NOT NULL AND p."orderId" <> i."orderId")),false)) AS incompatible,

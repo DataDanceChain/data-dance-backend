@@ -1,0 +1,7 @@
+# Historical payment links
+
+Use review-historical-links.sql with psql -X -qAt -v ON_ERROR_STOP=1 over the existing read-only connection. This is an assessment, never an instruction to pay or mutate. The reviewed cohort has 22 unlinked bank transfers, of which 20 match (10 paid and 10 partial). There were zero custom triggers or update rules. Discard partial output. Reject any changed counts or trigger/rule state. Counts alone cannot prove an identical cohort.
+
+Before any separately approved repair, verify receipts, exclude side effects from CDC and downstream consumers, and store a restricted before-image of the exact target payment and invoice keys and row versions. Recheck the full predicate on that same set under locks excluding concurrent changes. Touch only previously NULL Payment.invoiceId. Never call confirmation, settlement, attestation, ledger or transfer handlers. Roll back on any moved row, changed cardinality, extra write, changed amount, status, balance or payment count. Verify after the change that no rows still match, both historical discrepancy cohorts clear, and the two November exceptions remain untouched.
+
+After commit revert only from that before-image under the same protections if every target still carries the mapped invoice and all row versions match the recorded after-image, no later dependent use exists and CDC impact has been reconciled. Otherwise stop for manual investigation. Never clear unrelated references or reverse money movements.
