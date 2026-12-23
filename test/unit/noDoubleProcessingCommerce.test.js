@@ -125,10 +125,10 @@ describe('payment decisions', () => {
   });
 
   function seed({ status = 'pending', ledgerStatus = 'PENDING', withInvoice = false } = {}) {
-    const order = { id: `order-${crypto.randomUUID()}`, status: 'invoiced', buyerId: 'buyer-1', sellerId: 'seller-1', total: 30 };
+    const order = { id: `order-${crypto.randomUUID()}`, status: 'invoiced', currency: 'USD', buyerId: 'buyer-1', sellerId: 'seller-1', total: 30 };
     prisma.purchaseOrder.rows.push(order);
     const invoice = withInvoice
-      ? { id: `inv-${crypto.randomUUID()}`, orderId: order.id, status: 'issued', total: 30, paidAt: null }
+      ? { id: `inv-${crypto.randomUUID()}`, orderId: order.id, currency: 'USD', buyerId: order.buyerId, sellerId: order.sellerId, status: 'issued', total: 30, paidAt: null }
       : null;
     if (invoice) prisma.invoice.rows.push(invoice);
     const ledger = { id: `ledger-${crypto.randomUUID()}`, userId: 'buyer-1', status: ledgerStatus, type: 'DEPOSIT', amount: 30, metadata: {} };
@@ -140,6 +140,7 @@ describe('payment decisions', () => {
       payerId: 'buyer-1',
       payeeId: 'seller-1',
       amount: 30,
+      currency: 'USD',
       method: 'bank_transfer',
       status,
       matchStatus: 'unmatched',

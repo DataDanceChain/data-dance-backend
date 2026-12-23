@@ -239,3 +239,17 @@ describe('unchanged cases', () => {
     assert.deepEqual(rebates('a'), [2]);
   });
 });
+
+for (const daily of [false, true]) {
+  it('duplicate task claim returns conflict without ledger movement, daily=' + daily, async () => {
+    const taskId = 'new-user-welcome-bonus';
+    prisma.task.rows.push({id: taskId, awardId:'new-user-bonus', points:5, claimLimit:1, metadata:daily?{recurring:'DAILY'}:null});
+    prisma.userTask.rows.push({id:'claimed', taskId,userId:'b',claimed:!daily,claimRecords:[new Date().toISOString()]});
+    const before = prisma.user.rows.find(u=>u.id==='b').totalPoints;
+    const result = await claimTask('b',taskId);
+    assert.equal(result.status,409);
+    assert.equal(result.error.message,'Task already claimed');
+    assert.equal(prisma.user.rows.find(u=>u.id==='b').totalPoints,before);
+    assert.equal(prisma.point.rows.length,0);
+  });
+}

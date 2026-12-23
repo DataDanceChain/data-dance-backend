@@ -83,7 +83,10 @@ function normalizeLineItems(lineItems = []) {
   return lineItems
     .map((item) => {
       const quantity = Math.max(0, Number(item.quantity) || 0);
-      const unitPrice = Number(item.unitPrice) || 0;
+      const unitPrice = Number(item.unitPrice);
+      if (!Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(quantity * unitPrice)) {
+        throw Object.assign(new Error('Invalid line item price or quantity'), { statusCode: 400 });
+      }
       return {
         description: String(item.description || '').trim(),
         category: item.category ? String(item.category).trim() : null,
@@ -338,6 +341,11 @@ async function createOrderBundle(db, {
     throw Object.assign(new Error('Buyer and seller must be different parties'), { statusCode: 400 });
   }
 
+  const totals = totalsFromLineItems(items, taxRate);
+  if (!Number.isFinite(totals.total) || totals.total <= 0) {
+    throw Object.assign(new Error('Order total must be positive and finite'), { statusCode: 400 });
+  }
+
   const [buyer, seller] = await Promise.all([
     db.user.findUnique({ where: { id: buyerId } }),
     db.user.findUnique({ where: { id: sellerId } }),
@@ -355,7 +363,6 @@ async function createOrderBundle(db, {
     snapshotParty(db, buyerId),
     snapshotParty(db, sellerId),
   ]);
-  const totals = totalsFromLineItems(items, taxRate);
   const bookCurrency = 'USD';
 
   const order = await db.purchaseOrder.create({
@@ -622,7 +629,7 @@ async function recordPayment(user, {
   paidAt,
 }) {
   const parsedAmount = Number(amount);
-  if (!parsedAmount || parsedAmount <= 0) {
+  if (!Number.isFinite(parsedAmount) || parsedAmount < 0.01 || Number(parsedAmount.toFixed(2)) !== parsedAmount) {
     throw Object.assign(new Error('A positive payment amount is required'), { statusCode: 400 });
   }
 
@@ -651,6 +658,15 @@ async function recordPayment(user, {
   }
 
   const isTopUp = method === 'top_up';
+  if (isTopUp && (orderId || invoiceId)) throw paymentReview();
+  if (!isTopUp) {
+    if (!order || order.buyerId !== user.id) {
+      throw Object.assign(new Error('Only the buyer may record payment'), { statusCode: 403 });
+    }
+    if (orderId && orderId !== order.id) throw paymentReview();
+    invoice = await activePaymentInvoice(prisma, order, invoiceId);
+    if (!invoice) throw paymentReview();
+  }
   const payerId = user.id;
   let payeeId = invoice?.sellerId || order?.sellerId;
   if (isTopUp) {
@@ -682,6 +698,7 @@ async function recordPayment(user, {
     ? computeMatchStatus(invoice.total, confirmedPaid, parsedAmount)
     : (isTopUp ? 'unmatched' : 'unmatched');
 
+  if (matchStatus === 'amount_mismatch') throw paymentReview();
   const payment = await prisma.payment.create({
     data: {
       paymentNumber: nextNumber('PAY'),
@@ -754,11 +771,52 @@ async function lockInvoice(tx, invoiceId) {
   await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${invoiceId} FOR UPDATE`;
 }
 
-/** The match status of a payment confirmed now, against what is already confirmed on its invoice. */
+function paymentReview() {
+  return Object.assign(new Error('Payment requires reconciliation before confirmation'), {
+    statusCode: 409, code: 'payment_review_required',
+  });
+}
+
+// Payment creation may resolve a single active invoice. Never infer a missing
+// invoice on an existing payment or accept an invoice from a different order.
+async function activePaymentInvoice(db, order, invoiceId) {
+  if (!order || order.currency !== 'USD' || !Number.isFinite(order.total) || order.total <= 0 ||
+      !['confirmed', 'invoiced'].includes(order.status) || order.buyerId === order.sellerId) throw paymentReview();
+  const invoices = await db.invoice.findMany({ where: { orderId: order.id } });
+  if (!invoices.length && !invoiceId) return null; // Legacy order with no invoice at all.
+  const active = invoices.filter(row => row.status !== 'void');
+  const [invoice] = active;
+  if (active.length !== 1 || (invoiceId && invoice.id !== invoiceId) ||
+      !['issued', 'partial'].includes(invoice.status) || invoice.currency !== order.currency ||
+      invoice.buyerId !== order.buyerId || invoice.sellerId !== order.sellerId ||
+      invoice.total !== order.total) throw paymentReview();
+  return invoice;
+}
+
 async function matchStatusOnConfirm(tx, payment) {
-  if (!payment.invoiceId) return payment.method === 'top_up' ? 'matched' : payment.matchStatus;
-  const confirmedPaid = await confirmedPaidForInvoice(tx, payment.invoiceId, payment.id);
-  return computeMatchStatus(payment.invoice.total, confirmedPaid, payment.amount);
+  if (!Number.isFinite(payment.amount) || payment.amount < 0.01 ||
+      Number(payment.amount.toFixed(2)) !== payment.amount) throw paymentReview();
+  if (payment.method === 'top_up') {
+    if (payment.orderId || payment.invoiceId || !payment.organizationTransactionId) throw paymentReview();
+    return 'matched';
+  }
+  if (!payment.orderId) throw paymentReview();
+  // Serialize legacy order-only and invoice-backed decisions on the same order.
+  await tx.$executeRaw`SELECT 1 FROM "PurchaseOrder" WHERE id = ${payment.orderId} FOR UPDATE`;
+  const order = await tx.purchaseOrder.findUnique({ where: { id: payment.orderId } });
+  const invoice = await activePaymentInvoice(tx, order, payment.invoiceId);
+  if ((invoice?.id ?? null) !== payment.invoiceId || payment.payerId !== order.buyerId ||
+      payment.payeeId !== order.sellerId || payment.currency !== order.currency) throw paymentReview();
+  const payments = await tx.payment.findMany({
+    where: { id: { not: payment.id }, status: 'confirmed', OR: [{ orderId: order.id }, ...(invoice ? [{ invoiceId: invoice.id }] : [])] },
+  });
+  if (payments.some(p => p.invoiceId !== payment.invoiceId || p.orderId !== order.id ||
+      p.currency !== order.currency || p.payerId !== order.buyerId || p.payeeId !== order.sellerId ||
+      !Number.isFinite(p.amount) || p.amount <= 0)) throw paymentReview();
+  const received = payments.reduce((sum, p) => sum + p.amount, 0);
+  const match = computeMatchStatus(order.total, received, payment.amount);
+  if (match !== 'matched' && match !== 'partial') throw paymentReview();
+  return match;
 }
 
 /**

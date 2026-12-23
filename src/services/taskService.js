@@ -873,12 +873,12 @@ async function claimTask(userId, taskId) {
       if (isDailyRecurring) {
         const existing = task.UserTasks[0];
         if (existing?.claimRecords && hasClaimRecordOnDay(existing.claimRecords, today)) {
-          logger.error('Task already claimed today', { userId, taskId });
-          throw new Error("Task already claimed");
+          logger.info('Task already claimed today', { userId, taskId });
+          throw Object.assign(new Error("Task already claimed"), { code: "TASK_ALREADY_CLAIMED" });
         }
       } else if (task.UserTasks[0]?.claimed) {
-        logger.error('Task already claimed', { userId, taskId });
-        throw new Error("Task already claimed");
+        logger.info('Task already claimed', { userId, taskId });
+        throw Object.assign(new Error("Task already claimed"), { code: "TASK_ALREADY_CLAIMED" });
       }
 
       // 1.5. 校验业务完成条件（progress >= 1）
@@ -1087,6 +1087,9 @@ async function claimTask(userId, taskId) {
     logger.info('claimTask result', { userId, taskId, result: result.data });
     return { status: "success", data: result.data };
   } catch (error) {
+    if (error.code === "TASK_ALREADY_CLAIMED") {
+      return { status: 409, error: { code: error.code, message: error.message } };
+    }
     // Log error details for failed claim (e.g., X repost check failure)
     logger.error('claimTask error', { userId, taskId, message: error.message, stack: error.stack });
     const { status, message } = handleClaimError(error);

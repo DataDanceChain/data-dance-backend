@@ -679,3 +679,59 @@ describe('procurement order attestation: one chain send at a time', () => {
     assert.equal(chain.sent.length, sent + 1, 'nothing is sent again while the claim is live');
   });
 });
+
+describe('payment and order integrity', () => {
+  const service = require('../../src/services/commerceService');
+  it('rejects negative and invalid line prices before creating an order', async () => {
+    const { buyer, seller } = await orderBetween('negative-prices');
+    for (const unitPrice of [-1, 'NaN', 'Infinity']) {
+      await assert.rejects(service.createOrderBundle(prisma, {
+        buyerId: buyer.id, sellerId: seller.id,
+        lineItems: [{ quantity: 1, description: 'sample', unitPrice }],
+      }), { statusCode: 400 });
+    }
+    assert.equal(await prisma.purchaseOrder.count({ where: { buyerId: buyer.id } }), 1);
+  });
+
+  it('binds one active invoice, rejects ambiguous, mixed and seller self-pay', async () => {
+    const { buyer, seller, order } = await orderBetween('one-link');
+    const invoice = await invoiceFor(order, 'one-link');
+    const input = { orderId: order.id, amount: 30 };
+    const payment = await service.recordPayment(buyer, input);
+    assert.equal(payment.invoiceId, invoice.id);
+    await assert.rejects(service.recordPayment(seller, input), { statusCode: 403 });
+    for (const fields of [{ method: 'top_up' }, { amount: 31 }, { invoiceId: invoice.id, orderId: 'other' }]) {
+      await assert.rejects(service.recordPayment(buyer, { ...input, ...fields }), { statusCode: 409 });
+    }
+    await invoiceFor(order, 'other-invoice');
+    await assert.rejects(service.recordPayment(buyer, input), { statusCode: 409 });
+    await assert.rejects(service.confirmPaymentByOps(payment.id), { statusCode: 409 });
+    assert.equal((await paymentRow(payment.id)).status, 'pending');
+  });
+
+  it('blocks seller-as-payer, currency drift and already-paid unlinked orders', async () => {
+    const { seller, order } = await orderBetween('unlinked');
+    const invoice = await invoiceFor(order, 'unlinked');
+    const payment = await pendingPayment('needs-review', { order, invoice });
+    for (const data of [{ payerId: seller.id }, { payerId: order.buyerId, currency: 'THB' }]) {
+      await prisma.payment.update({ where: { id: payment.id }, data });
+      await assert.rejects(service.confirmPayment(seller, payment.id), { statusCode: 409 });
+    }
+    await prisma.payment.update({ where: { id: payment.id }, data: { currency: 'USD' } });
+    const extra = await pendingPayment('order-only', { order });
+    await assert.rejects(service.confirmPaymentByOps(extra.id), { statusCode: 409 });
+    await prisma.payment.update({ where: { id: extra.id }, data: { status: 'confirmed' } });
+    await assert.rejects(service.confirmPaymentByOps(payment.id), { statusCode: 409 });
+    assert.equal((await paymentRow(payment.id)).status, 'pending');
+  });
+
+  it('concurrent full claims confirm at most once and preserve the second for review', async () => {
+    const { order } = await orderBetween('excess');
+    const invoice = await invoiceFor(order, 'excess');
+    const items = await Promise.all(['excess-a', 'excess-b'].map(name => pendingPayment(name, { order, invoice })));
+    const results = await Promise.allSettled(items.map(row => service.confirmPaymentByOps(row.id)));
+    assert.deepEqual(results.map(r => r.status === 'fulfilled' ? 200 : r.reason.statusCode).sort(), [200, 409]);
+    assert.equal(await prisma.payment.count({ where: { invoiceId: invoice.id, status: 'confirmed' } }), 1);
+    assert.equal(await prisma.payment.count({ where: { invoiceId: invoice.id, status: 'pending' } }), 1);
+  });
+});

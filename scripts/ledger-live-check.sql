@@ -42,7 +42,7 @@ SELECT count(*) AS invoices,
         count(*) FILTER (WHERE NOT incompatible AND received > total + 0.009) AS "overpaid"
       FROM (
         SELECT i.id, i.status, i.total, o.status AS "orderStatus",
-          (i.currency <> o.currency OR i.total::text IN ('NaN','Infinity','-Infinity') OR
+          (i.currency <> o.currency OR i.total <= 0 OR i.total::text IN ('NaN','Infinity','-Infinity') OR
            coalesce(bool_or(p.currency <> i.currency OR p.amount <= 0 OR
             p.amount::text IN ('NaN','Infinity','-Infinity') OR
             (p."orderId" IS NOT NULL AND p."orderId" <> i."orderId")),false)) AS incompatible,
@@ -59,6 +59,8 @@ SELECT json_build_object('payments',row_to_json(t)) FROM (
  SELECT count(*) AS total,
  count(*) FILTER (WHERE p.status='confirmed') AS confirmed,
  count(*) FILTER (WHERE p.status='confirmed' AND i.id IS NULL) AS confirmed_without_invoice,
+ count(*) FILTER (WHERE p.status='confirmed' AND i.id IS NULL AND p."orderId" IS NULL AND p.method IN ('top_up','gift_card')) AS standalone_topups_or_gifts,
+ count(*) FILTER (WHERE p.status='confirmed' AND i.id IS NULL AND p."orderId" IS NOT NULL) AS order_without_invoice_link,
  count(*) FILTER (WHERE p.status='confirmed' AND i.status='void') AS confirmed_void_invoice,
  count(*) FILTER (WHERE p.status='confirmed' AND p.currency<>i.currency) AS currency_diff,
  count(*) FILTER (WHERE p.status='confirmed' AND p."orderId"<>i."orderId") AS order_link_diff,
@@ -68,6 +70,7 @@ SELECT json_build_object('payments',row_to_json(t)) FROM (
 ) t;
 SELECT json_build_object('orders',row_to_json(t)) FROM (
  SELECT count(*) AS total, count(*) FILTER (WHERE status='paid') AS paid,
+ count(*) FILTER (WHERE total<=0) AS nonpositive_order_total,
  count(*) FILTER (WHERE status='paid' AND active=0) AS paid_no_active_invoice,
  count(*) FILTER (WHERE status='paid' AND active>0 AND settled=0) AS paid_no_paid_invoice,
  count(*) FILTER (WHERE active>1) AS multiple_active_invoices,
@@ -79,5 +82,20 @@ SELECT json_build_object('orders',row_to_json(t)) FROM (
  FROM "PurchaseOrder" o LEFT JOIN "Invoice" i ON i."orderId"=o.id AND i.status<>'void'
  GROUP BY o.id,o.status,o.total
  ) x
+) t;
+-- A second, order-level check includes order-only confirmations. Do not
+-- add this to invoice overpayments: the same order can appear in both.
+SELECT json_build_object('orderPaymentReview',row_to_json(t)) FROM (
+ SELECT count(*) FILTER (WHERE unmatched>0) AS with_order_only,
+        count(*) FILTER (WHERE received>total+0.009) AS possible_excess,
+        count(*) FILTER (WHERE unmatched>0 AND received>total+0.009) AS excess_with_order_only
+ FROM (
+  SELECT o.id,o.total,sum(p.amount) AS received,
+         count(*) FILTER (WHERE p."invoiceId" IS NULL) AS unmatched
+  FROM "PurchaseOrder" o JOIN "Payment" p ON p."orderId"=o.id AND p.status='confirmed'
+  WHERE o.total>0 AND o.total::text NOT IN ('NaN','Infinity')
+  GROUP BY o.id,o.total
+  HAVING bool_and(p.currency=o.currency AND p.amount>0 AND p.amount::text NOT IN ('NaN','Infinity'))
+ ) q
 ) t;
 ROLLBACK;
