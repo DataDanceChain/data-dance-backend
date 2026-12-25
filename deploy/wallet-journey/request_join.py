@@ -97,7 +97,24 @@ def timeout_evidence(timeouts, pairs, ingress, requests, references, mails, omit
     return medians(result)
 
 
+NETWORK = ('fetchToHeadersMs', 'headersToDoneMs', 'dnsMs', 'tcpMs', 'tlsMs',
+           'requestToFirstByteMs', 'downloadMs')
+
+
+def network_sample(row, event):
+    items = row.get('otpNetworks')
+    if not isinstance(items, list) or len(items) > 12 or event.get('channel') != 'email_otp':
+        return None
+    matches = [x.get('otpNetwork') for x in items if isinstance(x, dict)
+               and all(x.get(k) == event[k] for k in ('flow', 'stage', 'at'))]
+    if len(matches) != 1 or not isinstance(matches[0], list) or len(matches[0]) != len(NETWORK):
+        return None
+    if all(type(v) is int and -1 <= v <= 120000 for v in matches[0]):
+        return matches[0]
+
+
 def aggregate(lines):
+    networks = {}
     pairs = defaultdict(dict)
     timeout_pairs = defaultdict(dict)
     timeouts, ingress, requests, arrivals = {}, {}, {}, Counter()
@@ -146,6 +163,8 @@ def aggregate(lines):
                 stamp = (at, e['platform'], e.get('release'), rid)
                 once(pairs[e['flow'], name], side, stamp)
                 if name in ('otpSend', 'otpVerify'):
+                    if side and uuid(rid):
+                        once(networks, rid, network_sample(row, e))
                     replay_safe(timeout_pairs[e['flow'], name], side, stamp + (e.get('channel'), e.get('visibility')))
 
     samples = {name: defaultdict(lambda: defaultdict(list)) for name in ROUTES}
@@ -169,6 +188,11 @@ def aggregate(lines):
         group['clientMs'].append(elapsed)
         group['serverMs'].append(ms)
         group['outsideServerMs'].append(elapsed - ms)
+        # Overlapping intervals. Never sum them or infer a phase from missing data.
+        if networks.get(rid):
+            for label, value in zip(NETWORK, networks[rid]):
+                if value >= 0:
+                    group[label].append(value)
         if name == 'otpSend' and rid in mails:
             mail = mails[rid]
             if (not mail or type(mail.get('smtpAttemptMs')) is not int

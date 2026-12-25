@@ -22,6 +22,24 @@ def fixture(name='otpSend', index=1, duration=200):
 
 
 class JoinTests(unittest.TestCase):
+    def test_network_requires_matching_event_and_server(self):
+        for name in ('otpSend', 'otpVerify'):
+            line, server = fixture(name)
+            stamp, body = line.split(b' ', 1)
+            row = json.loads(body)
+            entry = {k:row['events'][1][k] for k in ('flow','stage','at')}
+            entry['otpNetwork'] = [245, 50, 0, 10, -1, 210, 40]
+            def sample(*entries):
+                row['otpNetworks'] = entries
+                timed = stamp + b' ' + json.dumps(row).encode()
+                return aggregate([timed, server])['stages'][name]['2xx']
+            result = sample(entry)
+            self.assertEqual(result['dnsMs'], [1, 0])
+            self.assertNotIn('tlsMs', result)
+            self.assertEqual(result['requestToFirstByteMs'], [1, 210])
+            for args in [(entry,entry), (dict(entry,at=T),), (dict(entry,otpNetwork=['private']*7),)]:
+                self.assertNotIn('dnsMs', sample(*args))
+
     def test_four_exact_pairs_and_private_smtp(self):
         lines = [log('email_otp_send_latency',flow(11),smtpAttemptMs=100,smtpConnectionSetupMs=0)]
         for i, name in enumerate(ROUTES,1):
