@@ -30,6 +30,12 @@ def once(table, key, value):
     table[key] = None if key in table else value
 
 
+def replay_safe(table, key, value):
+    # Only for the timeout diagnostic. Conflicts remain ambiguous permanently.
+    if table.setdefault(key, value) != value:
+        table[key] = None
+
+
 def rows(lines):
     for line in lines:
         if len(line) > m.MAX_LINE:
@@ -93,6 +99,7 @@ def timeout_evidence(timeouts, pairs, ingress, requests, references, mails, omit
 
 def aggregate(lines):
     pairs = defaultdict(dict)
+    timeout_pairs = defaultdict(dict)
     timeouts, ingress, requests, arrivals = {}, {}, {}, Counter()
     servers, mails, references = {}, {}, Counter()
     for received, row in rows(lines):
@@ -122,7 +129,7 @@ def aggregate(lines):
                             and any(isinstance(e,dict) and e.get('flow') == f['flow']
                                     and e.get('at') == f['at'] and e.get('stage') == 'login_timeout'
                                     for e in row['events'])):
-                        once(timeouts, (f['flow'], 'otp'+f['phase'][4:].title()), f['at'])
+                        replay_safe(timeouts, (f['flow'], 'otp'+f['phase'][4:].title()), f['at'])
             for e in row['events']:
                 if not isinstance(e, dict) or not uuid(e.get('flow')) or not isinstance(e.get('stage'), str):
                     continue
@@ -136,7 +143,10 @@ def aggregate(lines):
                 if (type(at) is not int or not received - m.WAIT <= at <= received + 120_000
                         or e.get('platform') not in tuple(m.PLATFORMS)):
                     continue
-                once(pairs[e['flow'], name], side, (at, e['platform'], e.get('release'), rid))
+                stamp = (at, e['platform'], e.get('release'), rid)
+                once(pairs[e['flow'], name], side, stamp)
+                if name in ('otpSend', 'otpVerify'):
+                    replay_safe(timeout_pairs[e['flow'], name], side, stamp + (e.get('channel'), e.get('visibility')))
 
     samples = {name: defaultdict(lambda: defaultdict(list)) for name in ROUTES}
     omitted = Counter()
@@ -170,7 +180,7 @@ def aggregate(lines):
             for label, value in mail.items():
                 group[label].append(value)
     unique = {k:v for k,v in ingress.items() if v and arrivals[v[0]] == 1}
-    evidence = timeout_evidence(timeouts, pairs, unique, requests, references, mails, omitted)
+    evidence = timeout_evidence(timeouts, timeout_pairs, unique, requests, references, mails, omitted)
     return dict(stages=medians(samples), timeoutEvidence=evidence, omitted=dict(omitted))
 
 

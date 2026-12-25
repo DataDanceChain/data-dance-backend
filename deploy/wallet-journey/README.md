@@ -294,7 +294,9 @@ For explicit OTP timeouts inspect timeoutEvidence separately. It requires a
 unique email_otp_received matching the operation and anonymous flow, plus a
 unique API completion or interruption. requestId means the client also received
 the matching request ID. flowHint means no ID was observed by the client.
-Neither proves causation. Do not add these counts to stages. An interrupted
+Neither proves causation. Only the timeout view coalesces identical client
+checkpoint replays. Conflicting measurements, duplicate ingress or repeated
+server completions still disqualify a match. Do not add these counts to stages. An interrupted
 request may still finish SMTP later. Entry includes middleware and is not a
 queue measurement. No DNS, TCP, TLS, proxy queue or response-body split is
 available from this join. Missing evidence never proves the API was not reached.

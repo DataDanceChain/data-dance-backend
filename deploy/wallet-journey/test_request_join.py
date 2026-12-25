@@ -93,7 +93,7 @@ class TimeoutTests(unittest.TestCase):
 
     def test_missing_conflicting_and_replayed_are_not_matches(self):
         a,b,c=self.scenario()
-        for lines in ([a,c],[a,b,b,c],[a,b,c,c],[a,a,b,c],self.scenario(rid=flow(4)),
+        for lines in ([a,c],[a,b,b,c],[a,b,c,c],[a,a.replace(str(T+20000).encode(),str(T+19999).encode()),b,c],self.scenario(rid=flow(4)),
                       [a,b,self.scenario('verify')[2]]):
             self.assertFalse(aggregate(lines)['timeoutEvidence'])
 
@@ -104,3 +104,11 @@ class TimeoutTests(unittest.TestCase):
         self.assertEqual(report['timeoutEvidence']['otpSend']['flowHint.interrupted']['smtpAcceptMs'],[1,22000])
         self.assertFalse(aggregate([lines[0].replace(b'"timeout"',b'"other"'),*lines[1:]])['timeoutEvidence'])
         self.assertFalse(aggregate(lines+[log('email_otp_received',flow(11),flow=flow(2),stage='send')])['timeoutEvidence'])
+
+    def test_identical_client_redelivery_only_recovers_timeout_evidence(self):
+        a,b,c=self.scenario()
+        r=aggregate([a,b,c,a])
+        self.assertEqual(r['timeoutEvidence']['otpSend']['flowHint.completed']['clientMs'],[1,20000])
+        self.assertFalse(r['stages']['otpSend'])
+        self.assertFalse(aggregate([a,b,c,a,b])['timeoutEvidence'])
+        self.assertFalse(aggregate([a,b,c,a.replace(b'web',b'android')])['timeoutEvidence'])
