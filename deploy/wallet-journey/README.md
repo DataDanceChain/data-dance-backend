@@ -290,4 +290,26 @@ transport, ingress and time before server instrumentation. SMTP is a subset of
 send handling. Only fields from the same request are included. Its overlapping
 spans must not be added together. This does not measure inbox delivery.
 
+For explicit OTP timeouts inspect timeoutEvidence separately. It requires a
+unique email_otp_received matching the operation and anonymous flow, plus a
+unique API completion or interruption. requestId means the client also received
+the matching request ID. flowHint means no ID was observed by the client.
+Neither proves causation. Only the timeout view coalesces identical client
+checkpoint replays. Conflicting measurements, duplicate ingress or repeated
+server completions still disqualify a match. Do not add these counts to stages. An interrupted
+request may still finish SMTP later. Entry includes middleware and is not a
+queue measurement. No DNS, TCP, TLS, proxy queue or response-body split is
+available from this join. Missing evidence never proves the API was not reached.
+
 Current-window guard checks run alongside the 6h and 24h comparisons even without a matching previous release. Initial review thresholds use 20 samples for median and 50 for P90. Median/P90 limits in seconds are 8/20 for observed loading, 8/15 for auth reply and 5/10 for OTP sending. The guard flags rates at or above 20% with at least 30 relevant observations. Missing terminals and unclassified channels or releases use valid attempts. Unclassified failures use explicit failures. Errors include explicit failures and timeouts. Two hours without a valid login action receipt indicates stale evidence or quiet traffic. Check collector activity and demand before attributing a cause. These warnings do not change login behavior. They use the existing journal and private report, with aggregate counts in currentChecks. External delivery still requires separate verification.
+
+### Email-code transport timings
+The collector keeps optional network measurements in a separate otpNetworks list.
+request_join reports count and median for each visible field on unique, matched
+request IDs only. fetchToHeadersMs and headersToDoneMs use browser elapsed time.
+dnsMs, tcpMs, tlsMs, requestToFirstByteMs and downloadMs use Resource Timing.
+These intervals overlap with browser elapsed time and server work. Do not add them.
+Missing (-1) and measured zero are distinct. Timeouts before headers are censored,
+and flow-only timeout evidence stays separate. No URL or request body is collected
+by this feature. expose_timing.py limits Timing-Allow-Origin to the approved
+origins for the two OTP POST routes and rejects partial configurations.

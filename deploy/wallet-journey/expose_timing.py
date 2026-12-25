@@ -13,6 +13,28 @@ NEW = OLD.replace(f"'{BASE}'", VAR)
 
 
 def render(source):
+    """Add timing visibility to the same trusted OTP POSTs, including on re-render."""
+    tao = ('map "$ddc_timing_client_v1|$request_method|$uri" $ddc_otp_tao {\n    default "";\n'
+           + ''.join(f'    "1|{route}" $http_origin;\n' for route in ROUTES[-2:]) + '}\n')
+    directive = 'add_header Timing-Allow-Origin $ddc_otp_tao always;'
+    plain = source.replace(tao, '').replace('            ' + directive + '\n', '')
+    if '$ddc_otp_tao' in plain:
+        raise ValueError('unexpected TAO map')
+    base = render_ids(plain)
+    at = base.index('map "$ddc_timing_client_v1')
+    out = base[:at] + tao + base[at:]
+    for location in BLOCKS[-2:]:
+        start = out.index(location)
+        end = out.index('\n    }', start)
+        post = out.index("if ($request_method = 'POST') {", start, end)
+        pos = out.index(NEW, post, out.index('}', post, end)) + len(NEW)
+        out = out[:pos] + '\n            ' + directive + out[pos:]
+    if source != plain and out != source:
+        raise ValueError('partial TAO configuration')
+    return out
+
+
+def render_ids(source):
     origins = ''.join(f'    "{origin}" 1;\n' for origin in ORIGINS)
     entries = ''.join(f'    "1|{route}" "{BASE},X-Request-Id";\n' for route in ROUTES)
     header = 'map $http_origin $ddc_timing_client_v1 {\n    default 0;\n' + origins + '}\n'
