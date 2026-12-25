@@ -271,3 +271,41 @@ test('device wait observations are Web-only and versioned', async () => {
     await send(JSON.stringify(batch.map(e => ({ ...e, ...invalid })))).expect(400);
   }
 });
+
+test('OTP network timings stay separate from the strict event array across a full batch', async () => {
+  const { send, logged } = fixture();
+  const flow = randomUUID(), at = Date.now();
+  const start = { flow, at, stage: 'login_start', platform: 'web' };
+  const base = { ...start, channel: 'email_otp', visibility: 'visible', release: 'a'.repeat(40) };
+  const done = [
+    { ...base, stage: 'otp_send_done', requestId: randomUUID() },
+    { ...base, stage: 'otp_verify_done', platform: 'android' },
+    { ...base, stage: 'otp_send_done', platform: 'ios' },
+  ];
+  const fail = { ...base, stage: 'login_timeout' };
+  const otpNetwork = [120000, 50, -1, 0, 7, 30, 4];
+  const batch = [start, ...Array(7).fill(base), ...done.map(e => ({ ...e, otpNetwork })),
+    { ...fail, reason: 'timeout', phase: 'otp_verify' }];
+  await send(JSON.stringify(batch)).expect(204);
+  assert.deepEqual(timingLog(logged[0]), {
+    events: [start, ...Array(7).fill(base), ...done, fail],
+    otpNetworks: done.map(({ stage }) => ({ flow, at, stage, otpNetwork })),
+    loginFailures: [{ flow, at, stage: 'login_timeout', reason: 'timeout', phase: 'otp_verify' }],
+  });
+  assert.deepEqual(timingLog(done), { events: done });
+});
+
+test('rejects unbounded or sensitive OTP timing fields before logging any part of a batch', async () => {
+  const { send, logged } = fixture();
+  const base = { flow: randomUUID(), at: Date.now(), stage: 'otp_send_done', platform: 'web',
+    channel: 'email_otp', release: 'a'.repeat(40) };
+  const otpNetwork = Array(7).fill(-1);
+  for (const change of [
+    { stage: 'otp_send_start' }, { channel: 'google' }, { channel: undefined },
+    { release: undefined }, { release: 'abcdef0' }, { otpNetwork: null }, { otpNetwork: {} },
+    { otpNetwork: otpNetwork.slice(1) }, { otpNetwork: [...otpNetwork, 1] },
+    ...[-2, 120001, 1.1, '1', 'secret@example.test', true, null, {}, []]
+      .map(v => ({ otpNetwork: [v, ...otpNetwork.slice(1)] })),
+  ]) await send(JSON.stringify([base, { ...base, otpNetwork, ...change }])).expect(400);
+  assert.deepEqual(logged, []);
+});

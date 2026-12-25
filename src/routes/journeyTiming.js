@@ -68,7 +68,7 @@ const failureReasons = new Set(['cancelled', 'timeout', 'connection', 'incomplet
 const failurePhases = new Set(['provider', 'identity', 'account', 'return', 'otp_send', 'otp_verify']);
 const requestResults = new Set([...profileResults, 'otp_send_done', 'otp_verify_done', 'login_account_response']);
 const deliverySignals = new Set(['network', 'rejected', 'limited', 'server']);
-const allowedKeys = new Set([...requiredKeys, 'channel', 'visibility', 'release', 'reason', 'phase', 'requestId', 'attempt', 'delivery']);
+const allowedKeys = new Set([...requiredKeys, 'channel', 'visibility', 'release', 'reason', 'phase', 'requestId', 'attempt', 'delivery', 'otpNetwork']);
 
 function validEvent(event, now) {
   return event !== null && typeof event === 'object' &&
@@ -79,6 +79,12 @@ function validEvent(event, now) {
     typeof event.flow === 'string' && flowId.test(event.flow) &&
     ((!Object.hasOwn(event, 'reason') && !Object.hasOwn(event, 'phase')) ||
       (failureStages.has(event.stage) && failureReasons.has(event.reason) && failurePhases.has(event.phase))) &&
+    // Milliseconds to headers, body, DNS, TCP, TLS, first byte and download. -1 means unobservable.
+    (!Object.hasOwn(event, 'otpNetwork') || (
+      (event.stage === 'otp_send_done' || event.stage === 'otp_verify_done') &&
+      event.channel === 'email_otp' && /^[0-9a-f]{40}$/.test(event.release ?? '') &&
+      Array.isArray(event.otpNetwork) && event.otpNetwork.length === 7 &&
+      event.otpNetwork.every(ms => Number.isInteger(ms) && ms >= -1 && ms <= 120000))) &&
     (!Object.hasOwn(event, 'delivery') || deliverySignals.has(event.delivery)) &&
     (!Object.hasOwn(event, 'attempt') || (nativeStages.has(event.stage) &&
       (event.attempt === 1 || event.attempt === 2) &&
@@ -103,8 +109,14 @@ function validEvent(event, now) {
 // side records linked to the same anonymous terminal, outside the event array.
 function timingLog(events) {
   const loginFailures = [];
+  const otpNetworks = [];
   const providerReturns = events.filter(event => returnStages.has(event.stage));
   const timingEvents = events.filter(event => !returnStages.has(event.stage)).map(event => {
+    if (event.otpNetwork) {
+      const { otpNetwork, ...timing } = event;
+      otpNetworks.push({ flow: event.flow, at: event.at, stage: event.stage, otpNetwork });
+      return timing;
+    }
     if (!event.reason) return event;
     const { reason, phase, ...timing } = event;
     loginFailures.push({ flow: event.flow, stage: event.stage, at: event.at, phase, reason });
@@ -112,6 +124,7 @@ function timingLog(events) {
   });
   if (!timingEvents.length) return { event: 'wallet_provider_return_timing', providerReturns };
   const row = { events: timingEvents };
+  if (otpNetworks.length) row.otpNetworks = otpNetworks;
   if (loginFailures.length) row.loginFailures = loginFailures;
   if (providerReturns.length) row.providerReturns = providerReturns;
   return row;
