@@ -129,7 +129,8 @@ def collect(worker, now):
     try:
         end = now - 1800000
         start = end - 48*HOUR
-        versions = (ROOT/'releases.txt').read_text().split()
+        from release_registry import registry
+        versions, _ = registry(ROOT.parent)
         state, reasons = report.read(report.logs(start-m.WAIT,now),start,now,versions)
         result['login'] = {'comparisons':{}, 'alerts':[], 'windows':{},
                            'staleActions':stale_actions(state, now), 'currentChecks':{}}

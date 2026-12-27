@@ -180,9 +180,23 @@ def dist(values, missing, invalid):
             'p50Ms': percentile(.5), 'p90Ms': percentile(.9), 'p95Ms': percentile(.95), 'maxMs': percentile(1)}
 
 
+INSTALL_FIELDS = ('appVersion', 'appBuild', 'installSource')
+INSTALL_KEYS = frozenset(INSTALL_FIELDS)
+INSTALL_SOURCES = {'android': ('apk', 'play', 'unknown'), 'ios': ('app_store', 'testflight', 'unknown')}
+
+
+def valid_install(e):
+    return (isinstance(e.get('release'), str) and RELEASE.fullmatch(e['release'])
+            and all(isinstance(e[k], str) for k in INSTALL_FIELDS if k in e)
+            and e.get('installSource', 'unknown') in INSTALL_SOURCES.get(e['platform'], ())
+            and ('appVersion' not in e or re.fullmatch(r'[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}', e['appVersion']))
+            and ('appBuild' not in e or re.fullmatch(r'[0-9]{1,10}', e['appBuild'])))
+
+
 class Journeys:
     def __init__(self, releases):
         self.flows = {}
+        self.installs = {}
         self.delivery = {}
         self.retried = set()
         self.releases = list(releases)
@@ -235,7 +249,7 @@ class Journeys:
                     and (stage != 'native_retry_started' or e['attempt'] == 2)
                     and (not stage.startswith('native_first_') or e['attempt'] == 1)):
                 attempt = e.pop('attempt')
-        if not (isinstance(e, dict) and REQUIRED <= e.keys() <= REQUIRED | OPTIONAL and
+        if not (isinstance(e, dict) and REQUIRED <= e.keys() <= REQUIRED | OPTIONAL | INSTALL_KEYS and
                 isinstance(e['flow'], str) and FLOW.fullmatch(e['flow']) and
                 isinstance(e['stage'], str) and e['stage'] in STAGES and
                 isinstance(e['platform'], str) and e['platform'] in PLATFORMS and
@@ -243,6 +257,7 @@ class Journeys:
                  isinstance(e.get('release'), str) and RELEASE.fullmatch(e['release']))) and
                 (e['stage'] not in LIFECYCLE or (e['platform'] != 'web' and
                  isinstance(e.get('release'), str) and RELEASE.fullmatch(e['release']))) and
+                (not INSTALL_KEYS & e.keys() or valid_install(e)) and
                 type(e['at']) is int and received - WAIT <= e['at'] <= received + 120_000 and
                 all(isinstance(e[k], str) and e[k] in allowed for k, allowed in
                     [('channel', CHANNELS), ('visibility', VISIBILITY)] if k in e) and
@@ -256,6 +271,13 @@ class Journeys:
             self.dropped += 1
             return
         record = self.flows.setdefault(flow, {})
+        # Optional metadata can arrive late. Missing metadata is not a conflict,
+        # and conflicting labels never change the actual outcome of a login.
+        if INSTALL_KEYS & e.keys():
+            values = self.installs.setdefault(flow, {})
+            for k in INSTALL_FIELDS:
+                if k in e and e[k] != 'unknown' and values.setdefault(k, e[k]) != e[k]:
+                    values[k] = 'unknown'
         if signal:
             self.delivery.setdefault(flow, {}).setdefault(stage, (received, signal))
         if attempt == 2 or stage == 'native_retry_started':
@@ -279,6 +301,7 @@ class Journeys:
                 self.event_slots -= len(events)
                 del self.flows[flow]
                 self.delivery.pop(flow, None)
+                self.installs.pop(flow, None)
                 self.retried.discard(flow)
 
     def reduce(self, now, previous_at=None):

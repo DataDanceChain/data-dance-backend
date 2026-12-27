@@ -68,11 +68,21 @@ const failureReasons = new Set(['cancelled', 'timeout', 'connection', 'incomplet
 const failurePhases = new Set(['provider', 'identity', 'account', 'return', 'otp_send', 'otp_verify']);
 const requestResults = new Set([...profileResults, 'otp_send_done', 'otp_verify_done', 'login_account_response']);
 const deliverySignals = new Set(['network', 'rejected', 'limited', 'server']);
-const allowedKeys = new Set([...requiredKeys, 'channel', 'visibility', 'release', 'reason', 'phase', 'requestId', 'attempt', 'delivery', 'otpNetwork']);
+const installFields = ['appVersion', 'appBuild', 'installSource'];
+function validInstall(event) {
+  if (!installFields.some(k => Object.hasOwn(event, k))) return true;
+  const sources = event.platform === 'android' ? ['apk', 'play', 'unknown'] :
+    event.platform === 'ios' ? ['app_store', 'testflight', 'unknown'] : [];
+  return sources.length > 0 && typeof event.release === 'string' && /^[a-f0-9]{40}$/.test(event.release) &&
+    (!Object.hasOwn(event, 'appVersion') || (typeof event.appVersion === 'string' && /^[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}$/.test(event.appVersion))) &&
+    (!Object.hasOwn(event, 'appBuild') || (typeof event.appBuild === 'string' && /^[0-9]{1,10}$/.test(event.appBuild))) &&
+    (!Object.hasOwn(event, 'installSource') || sources.includes(event.installSource));
+}
+const allowedKeys = new Set([...requiredKeys, ...installFields, 'channel', 'visibility', 'release', 'reason', 'phase', 'requestId', 'attempt', 'delivery', 'otpNetwork']);
 
 function validEvent(event, now) {
   return event !== null && typeof event === 'object' &&
-    requiredKeys.every(key => Object.hasOwn(event, key)) && Object.keys(event).every(key => allowedKeys.has(key)) &&
+    requiredKeys.every(key => Object.hasOwn(event, key)) && Object.keys(event).every(key => allowedKeys.has(key)) && validInstall(event) &&
     (!Object.hasOwn(event, 'channel') || channels.has(event.channel)) &&
     (!Object.hasOwn(event, 'visibility') || visibilities.has(event.visibility)) &&
     (!Object.hasOwn(event, 'release') || (typeof event.release === 'string' && /^[0-9a-f]{7,40}$/.test(event.release))) &&
