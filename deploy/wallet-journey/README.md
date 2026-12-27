@@ -313,3 +313,20 @@ Missing (-1) and measured zero are distinct. Timeouts before headers are censore
 and flow-only timeout evidence stays separate. No URL or request body is collected
 by this feature. expose_timing.py limits Timing-Allow-Origin to the approved
 origins for the two OTP POST routes and rejects partial configurations.
+
+### Login release receipts
+
+Deploy release_registry.py with the summary tools. The scheduled report and guard read
+the same successful Wallet web cutovers (active marker, zero cutover.code, full
+plan.source) and the current official Android download (latest.apk, android-latest.json,
+matching digest and production diagnostics). Keep releases.txt for legacy builds.
+After verifying a published store build and its signature, generate the receipt with
+`python3 release_registry.py ios App.ipa VERSION BUILD SHA256` or the Android
+equivalent for an AAB/APK. Install its JSON output atomically in the operator-owned
+/opt/ddc/wallet-journey/native-releases/ directory with a unique name per build.
+Retain the receipt when rotating downloads. Never register a local build as published.
+
+Private rows include reported appVersion, appBuild and installSource when available.
+These are diagnostic hints and cannot authorize operations. Public build labels
+require a release receipt. Old missing data remains unknown, and a received but
+unregistered release is distinct. Version comparisons are within one platform.

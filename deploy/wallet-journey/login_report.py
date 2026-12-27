@@ -250,7 +250,7 @@ def callback_evidence(events, at, status, stop, counts):
     return True
 
 
-def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
+def reduce(state, reasons, start, end, asof, bucket, filters, public=None, split_installs=False):
     groups = defaultdict(Counter)
     details = defaultdict(Counter)
     waits = defaultdict(list)
@@ -283,7 +283,9 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
         if any(selected and value not in selected for selected, value in
                zip(filters, (platform, channel, release))):
             continue
-        key = (start + (receipt - start) // bucket * bucket, platform, channel, release)
+        install = state.installs.get(flow, {}) if split_installs else {}
+        key = (start + (receipt - start) // bucket * bucket, platform, channel, release,
+               *(install.get(k, 'unknown') for k in m.INSTALL_FIELDS))
         finals = [k for k in m.TERMINALS['login'] if k in events]
         term = finals[0] if finals else None
         status = m.TERMINALS['login'].get(term)
@@ -378,6 +380,8 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
         breakdown[key].update(flags)
         if public is not None:
             public.add(receipt, platform, channel, status, measurements, flags)
+            if isinstance(public, PublicDay):
+                public.add_version(receipt, platform, channel, status, measurements, flags, release, install)
     # Keep only the newest 100 traces across all hourly cohorts.
     newest = sorted(((t, key, trace) for key, samples in traces.items() for t, trace in samples),
                     key=lambda item: item[0], reverse=True)
@@ -386,10 +390,11 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None):
         examples[key].append(trace)
     rows = []
     for key, counts in sorted(groups.items()):
-        time, platform, channel, release = key
+        time, platform, channel, release, version, build, source = key
         values = sorted(waits[key])
         rows.append(dict(start=m.date(time), end=m.date(min(time + bucket, end)), platform=platform,
-                         channel=channel, release=release, callbackEvidence=callbacks[key], nativeEvidence=native[key], breakdown=breakdown[key], attempts=sum(counts.values()), counts=counts,
+                         channel=channel, release=release, appVersion=version, appBuild=build,
+                         installSource=source, callbackEvidence=callbacks[key], nativeEvidence=native[key], breakdown=breakdown[key], attempts=sum(counts.values()), counts=counts,
                          samples=len(values), p50Ms=statistics.median(values) if values else None,
                          p90Ms=values[math.ceil(.9 * len(values)) - 1] if len(values) >= 20 else None,
                          stageStats={name: [len(items), statistics.median(items)]
@@ -462,9 +467,47 @@ PUBLIC_TIMINGS = {
 
 
 class PublicDay:
-    def __init__(self, start):
+    def __init__(self, start, releases=(), builds=None):
         self.start = start
+        self.order = {r:i for i, r in enumerate(releases)}
+        self.builds = builds or {}
+        self.versions = {}
         self.cells = defaultdict(lambda: (Counter(), defaultdict(list)))
+
+    def add_version(self, receipt, platform, channel, status, measurements, flags, release, install):
+        # The public label must originate from a deployment receipt, never client input.
+        if release not in self.order:
+            release = 'unknown' if release == 'unknown' else 'unrecognized'
+        trusted = self.builds.get((platform, release), ())
+        version = (install.get('appVersion'), install.get('appBuild'))
+        if version not in trusted:
+            version = None
+        key = platform, release, version
+        if key not in self.versions:
+            self.versions[key] = PublicDay(self.start)
+        self.versions[key].add(receipt, platform, channel, status, measurements, flags)
+
+    def version_groups(self):
+        # Only publish observed hours. Keep older unlisted versions in totals.
+        rows = []
+        per_device = Counter()
+        for (platform, release, version), group in sorted(self.versions.items(),
+                key=lambda pair: self.order.get(pair[0][1], -1), reverse=True):
+            if per_device[platform] >= 16 and release in self.order:
+                continue
+            per_device[platform] += 1
+            short = release[:8] if release in self.order else release
+            tag = short if not version else f'{short}@{version[0]}+{version[1]}'
+            label = short if not version else f'{version[0]} ({version[1]}) · {short}'
+            groups = []
+            for p,c,slot in sorted(group.cells):
+                if p != platform or slot != -1:
+                    continue
+                hours = [dict(start=(self.start+h*HOUR)//1000, **group.summary(p,c,h))
+                         for h in range(24) if (p,c,h) in group.cells]
+                groups.append(dict(platform=p, channel=c, hours=hours, **group.summary(p,c,-1)))
+            rows.append(dict(id=tag, label=label, platform=platform, groups=groups))
+        return rows
 
     def add(self, receipt, platform, channel, status, measurements, flags=()):
         if platform not in m.PLATFORMS or not self.start <= receipt < self.start + 24 * HOUR:
@@ -498,7 +541,7 @@ class PublicDay:
         return dict(timings=timings, funnel=funnel)
 
     def export(self):
-        return dict(groups=[dict(platform=p, channel=c, **self.summary(p,c,-1),
+        return dict(versions=self.version_groups(), groups=[dict(platform=p, channel=c, **self.summary(p,c,-1),
                             hours=[dict(start=(self.start + h * HOUR)//1000,
                                         **self.summary(p,c,h)) for h in range(24)])
                             for p,c,s in sorted(self.cells) if s == -1])

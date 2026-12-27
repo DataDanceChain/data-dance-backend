@@ -309,3 +309,17 @@ test('rejects unbounded or sensitive OTP timing fields before logging any part o
   ]) await send(JSON.stringify([base, { ...base, otpNetwork, ...change }])).expect(400);
   assert.deepEqual(logged, []);
 });
+
+test('native installation labels are optional, bounded and platform specific', async () => {
+  const {send, logged} = fixture();
+  const e = {flow: randomUUID(), at: Date.now(), stage: 'login_action', platform: 'ios', release: 'b'.repeat(40),
+    appVersion: '2.0.25', appBuild: '40', installSource: 'app_store', channel: 'google'};
+  for (const fields of [{}, {installSource:'testflight'}, {platform:'android',installSource:'play'},
+    {platform:'android',installSource:'apk'}, {installSource:'unknown'}])
+    await send(JSON.stringify([{...e,...fields}])).expect(204);
+  for (const fields of [{appVersion:'1.2@example.org'}, {appBuild:40}, {appVersion:'1.2.3.4.5'},
+    {release:undefined}, {installSource:'play'}, {platform:'web'}, {platform:'android'}, {installSource:'arbitrary'}])
+    await send(JSON.stringify([{...e,...fields}])).expect(400);
+  assert.equal(logged.length,5);
+  assert.deepEqual(timingLog(logged[0]).events,[e]);
+});
