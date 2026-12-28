@@ -64,7 +64,7 @@ async function main() {
     ...spec,
     plan,
     validUntil,
-    review:{...review,operator},
+    review: { ...review, operator },
     keepTargetDisabled: true,
     confirmWalletReplacement: true,
   };
@@ -124,6 +124,11 @@ async function main() {
     replacementEvidence: review.targetProof,
     walletReview: review.walletProof,
     sourceOwnershipVerified: true,
+    originalHolderConsent: review.consent,
+    originalHolderConsentVerified: true,
+    reviewer: 'synthetic-identity-review',
+    plan,
+    database: process.env.DDC_TRANSFER_DATABASE,
     replacementBindingVerified: true,
     checkedAt: record.issued,
     expires: validUntil,
@@ -204,8 +209,8 @@ async function main() {
   const payload = { batch, digest: reviewCase.digest, accept: true };
   if (manual) {
     assert.ok(!('manualReview' in reviewCase));
-    assert.equal(reviewCase.current,a.email);
-    assert.equal(reviewCase.replacement,b.email);
+    assert.equal(reviewCase.current, a.email);
+    assert.equal(reviewCase.replacement, b.email);
     await post('initiate', admin, { ...payload, manualReview: true }).expect(400);
     const originalKey = env.DDC_QA_REVIEW_AUTHORITY;
     delete env.DDC_QA_REVIEW_AUTHORITY;
@@ -218,6 +223,11 @@ async function main() {
     for (const change of [
       { decision: 'pending' },
       { sourceOwnershipVerified: false },
+      { originalHolderConsentVerified: false },
+      { originalHolderConsent: 'unrelated' },
+      { reviewer: operator.toUpperCase() },
+      { plan: 'unrelated' },
+      { database: 'unrelated' },
       { replacementBindingVerified: false },
       { expires: record.issued - 1 },
       { operator: 'other' },
@@ -272,7 +282,7 @@ async function main() {
   await stage(record, true);
   await post('initiate', admin, payload).expect(409);
   for (const changes of [
-    { sourceSignature: manual ? "unexpected" : record.targetSignature },
+    { sourceSignature: manual ? 'unexpected' : record.targetSignature },
     { targetSignature: null },
     { issued: record.issued - 1800000 },
     { operator: 'other' },

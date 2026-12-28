@@ -9,7 +9,7 @@ const registry = require('./recoveryReviewRegistry');
 const audience = 'ddc-account-recovery/manual-review/v1';
 async function validateManualReview(tx, c, users) {
   const { r, issued, hash, caseKey } = c;
-  const active = await registry.lookupActiveReview(tx, r.batch);
+  const active = await registry.lookupActiveReview(tx, c);
   check(
     active &&
       active.revokedAt === null &&
@@ -29,7 +29,10 @@ async function validateManualReview(tx, c, users) {
   const v = JSON.parse(active.document);
   const now = Date.now();
   check(
-    v.aud === audience &&
+    v &&
+      typeof v === 'object' &&
+      !Array.isArray(v) &&
+      v.aud === audience &&
       v.decision === 'approved' &&
       v.environment === r.environment &&
       v.batch === r.batch &&
@@ -39,6 +42,9 @@ async function validateManualReview(tx, c, users) {
       v.source === r.source &&
       v.target === r.target &&
       v.operator === r.review.operator &&
+      [v.originalAccountEvidence, v.replacementEvidence, v.walletReview].every(
+        (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{3,64}$/.test(value)
+      ) &&
       v.originalAccountEvidence === r.review.sourceProof &&
       v.walletReview === r.review.walletProof &&
       v.replacementEvidence === r.review.targetProof &&
@@ -51,6 +57,21 @@ async function validateManualReview(tx, c, users) {
       v.checkedAt <= now &&
       v.expires > now,
     'INVALID_REVIEW'
+  );
+  // Every review must independently attest the original holder's recovery
+  // consent for this exact plan. A destination login alone cannot supply it.
+  check(
+    v.originalHolderConsent === r.review.consent &&
+      typeof v.originalHolderConsent === 'string' &&
+      /^[A-Za-z0-9_-]{3,64}$/.test(v.originalHolderConsent) &&
+      v.originalHolderConsentVerified === true &&
+      v.originalHolderConsent !== v.replacementEvidence &&
+      v.plan === r.plan &&
+      v.database === process.env.DDC_TRANSFER_DATABASE &&
+      typeof v.reviewer === 'string' &&
+      /^[A-Za-z0-9_-]{3,64}$/.test(v.reviewer) &&
+      v.reviewer.toLowerCase() !== v.operator.toLowerCase(),
+    'INDEPENDENT_RECOVERY_REQUIRED'
   );
   for (const side of ['source', 'target']) {
     const u = users.find((user) => user.id === r[side]);

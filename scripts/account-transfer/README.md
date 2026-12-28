@@ -95,13 +95,17 @@ The isolated HTTP worker in `src/recoveryServer.js` is separate from the API, lo
 
 For a wallet-signed case, an independent review service must already hold the recovery evidence, obtain informed signatures from both existing wallet owners on the exact case and plan, and attest the immutable document. A case also requires the existing operator review, session roll-out, write drain, assets and partner checks. No review private key belongs in this worker. Only the independent reviewer may provision or revoke a case. The worker needs a dedicated database role with no permission to insert cases or modify their documents, signatures or revocation status. The ordinary API may not access the operator schema. Do not route any real case through a shared operator login. A missing original signature requires a separate recovery process. A login at the destination cannot replace it.
 
-### Manual account recovery in isolated QA
+### Manual account recovery
 
-The operator reviews an existing verified case in Members. The panel shows only the fixed mailbox pair and the effects of the change. Evidence references stay server-side. The operator starts the case once. The recipient requests a new email code, signs in and confirms the exact change. The worker rechecks the approval at confirmation. No wallet signs in this test path. The original Web3Auth wallet is not recovered or transferred.
+The designated operator sees a fixed pair of mailboxes in Members after independent verification. No ticket or proof is entered in the UI. The recipient signs in with a fresh email code and confirms the change. Both old sessions expire. The original Web3Auth wallet and its assets stay separate. The manual path requires no wallet signature.
 
-The isolated test exercises a second authority for the recovery evidence. It verifies an independent receipt covering original ownership, reviewed wallet bindings, account revisions, the exact plan, operator, expiry and both accounts. The initiating operator cannot submit or sign the receipt through the UI. Never send review metadata to the recipient. Revocation or a change to the receipt invalidates pending consent. The test fixture supplies evidence for simulated accounts only. No live review authority is connected. Production cannot consume the test records.
+The recovery worker consumes signed results from the identity review authority. It neither collects identity documents nor grants its own approvals. Verification covers the original holder’s consent to the exact recovery plan, the replacement identity and wallet review, both account revisions, the operator, expiry and environment. An operator cannot be the independent reviewer. Revoking or replacing an approval invalidates the pending confirmation.
 
-Coverage runs in the disposable PostgreSQL harness with the manual review suite and the wallet signature suite separately. Neither suite exercises a live identity review, a real mailbox or a partner system.
+Production reads the reviewed public trust policy shipped with the release. A case key must have a single valid independent authority for that database and approval period. The policy is empty in this release. No issuer is enrolled by building, deploying, changing a request or supplying a QA key. No signing service, private keys, customer identifiers or live approvals are included.
+
+Review evidence stays in the private operator schema. The worker locks the parent case and reads the separate receipt under a shared lock inside the same transaction. The lock-only column in the additive schema allows a limited locking privilege without granting changes to proof material. No grants or production schema changes run automatically.
+
+Release checks cover trust selection with a read-only simulated store and separately exercise both paths in disposable PostgreSQL. Neither test constitutes a live identity review, real mailbox test or partner acceptance.
 
 ### Confirmation flow
 

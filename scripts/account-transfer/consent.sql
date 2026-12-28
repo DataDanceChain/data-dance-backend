@@ -28,3 +28,8 @@ CREATE TABLE IF NOT EXISTS ddc_account_ops.manual_recovery_reviews (
   revoked_at timestamptz
 );
 REVOKE ALL ON ddc_account_ops.manual_recovery_reviews FROM PUBLIC;
+
+-- Provide a lock-only column for the worker's SELECT FOR SHARE privilege.
+-- No privileges are granted by this migration. Evidence stays immutable to the worker.
+ALTER TABLE ddc_account_ops.manual_recovery_reviews
+  ADD COLUMN IF NOT EXISTS lock_guard boolean NOT NULL DEFAULT false CHECK (lock_guard = false);
