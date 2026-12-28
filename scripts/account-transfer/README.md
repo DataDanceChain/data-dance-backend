@@ -1,8 +1,8 @@
-# DDC account business data transfer
+# DDC account operations
 
-Operator CLI for two existing, verified DDC accounts. Run from the backend root on a trusted operator host. No HTTP route, application restart, login bypass or client release is involved. A login conflict alone never authorizes a transfer.
+Operator CLI for two existing, verified DDC accounts. Run from the backend root on a trusted operator host. There is no HTTP route or login bypass. Deploy session guards before using identity reassignment. A login conflict alone never authorizes a transfer.
 
-## Decision and scope
+## Business transfers
 
 | Data | `merge` | `replace` |
 |---|---|---|
@@ -15,6 +15,17 @@ Operator CLI for two existing, verified DDC accounts. Run from the backend root 
 Recompute user-scoped social hashes. Reject conflicting records, ambiguous rewards, multiple parents, cycles, unresolved grants, active operations, protected roles, financial records, outstanding privacy matters, unsupported ledgers and unsafe schema dependencies. Review refusals individually. Never bypass them by deleting rows. Source and destination points must each agree with the ledger before transfer. The source ends at zero with its referral code retired and login disabled.
 
 Both account IDs, mailboxes, Web3Auth identities, addresses, authentication records, settings, consent and profile data remain attached to their original owners. The target keeps its existing login provider. The CLI does not transfer funds, revoke tokens, migrate partner databases, grant consent or validate chain balances. Verify those conditions independently. A partner keyed by the old subject needs its own reconciliation and rollback plan.
+
+## Identity reassignment
+
+Use `mode: "reassign"` only for a verified account recovery. Source A is the original account to **retain**. Target B supplies the replacement mailbox, Web3Auth provider pair and its verified wallet. B becomes disabled with a reserved invalid mailbox, no active wallet or provider and its original business records intact for review. The original A wallet and its assets remain separate. This operation gives no access to that wallet.
+
+1. Confirm recovery of A through an approved independent channel. Confirm control of B's exact social identity, its mailbox and its wallet with a fresh signed challenge. Confirm the user accepts the different wallet, disposition of B's records and old-wallet implications. A matching email, a login conflict or an operator's direction cannot substitute for ownership proof. Check partner matching by issuer and subject, active partner sessions, current and historical assets, pending activity and alternate credentials.
+2. Apply the additive identity revision migration, regenerate Prisma and deploy every issuing and checking service including separate OTP, Web3Auth, consent, Developer and API workers. Verify stale and current sessions at each ingress. Freeze both accounts, drain queued jobs and in-flight logins, and clear outstanding authorization grants. Keep the recovery point and restricted operator journal available. If an existing journal accepts only business transfers, review its original constraint and apply [the operator upgrade](upgrade-identity.sql) with the journal owner.
+3. Follow the general environment and plan instructions below using A as source and B as target. The summary reports retained and quarantined points. No credits are added or moved. Use the plan within 15 minutes. For both apply and rollback use `mode: "reassign"`, `keepTargetDisabled: true` and `confirmWalletReplacement: true` instead of the business-specific flags. Add `walletProof` and `sessionRollout` references to the review. These are audit references to independently checked records. The CLI cannot authenticate a support ticket.
+4. Check the receipt, original subject, unchanged ledgers and referrals, replacement sign-in, address and signature, partner data and rejection of previous access before lifting the freeze. Keep the old address available in the private recovery journal. If rollback is necessary, supply the same batch, plan and result with a fresh review as above. A restore reactivates both original bindings and advances both session revisions again. Subsequent changes block automatic rollback. Never roll back to an API version that ignores revisions.
+
+A preview or local fixture never grants production access. Test with `bash test/account-transfer/run.sh node test/account-transfer/reassign.cjs` using a private Unix socket. It covers synthetic verified pairs, in-memory mail delivery, session denial, non-user table preservation and rollback. The test does not contact a wallet provider or sign a real challenge.
 
 ## Operating procedure
 

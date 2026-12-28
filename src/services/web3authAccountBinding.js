@@ -390,6 +390,8 @@ module.exports = function createAccountBinding({ getConfig, isVerifierAllowed, E
 
     if (candidate) {
       guardAccount(candidate);
+      // After reassignment the exact verified provider pair is mandatory.
+      if (candidate.sessionRevision) throw fail('IDENTITY_CONFLICT', 'Use the linked identity');
       const record = rebindOn
         ? await db.web3AuthNetworkRebind.findUnique({ where: { userId: candidate.id } })
         : null;

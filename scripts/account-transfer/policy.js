@@ -69,7 +69,7 @@ const excludedSQL = Object.entries(excluded)
   })
   .join(' UNION ALL ');
 
-async function constraints(tx, pair) {
+async function constraints(tx, pair, { identityOnly = false } = {}) {
   await verifySchema(tx, pair, check);
   const blocked = await tx.$queryRawUnsafe(
     `WITH persons AS (
@@ -99,7 +99,10 @@ async function constraints(tx, pair) {
         AND "consumedAt" IS NULL AND "expiresAt">now())`,
     ...pair
   );
-  check(!blocked.length, 'REVIEW_REQUIRED_' + blocked.map((r) => r.reason).join('_'));
+  // Direct reward links prohibit moving business data. An identity change must
+  // preserve their UUIDs and fingerprints, including awards belonging to third parties.
+  const blockers = identityOnly ? blocked.filter(r => r.reason !== 'directReward') : blocked;
+  check(!blockers.length, 'REVIEW_REQUIRED_' + blockers.map((r) => r.reason).join('_'));
 }
 
 async function accounts(tx, pair, writing) {

@@ -138,6 +138,7 @@ const VICTIM_WALLET = '0xAbC0000000000000000000000000000000000001';
 
 const victimRow = () => ({
   id: 'victim-1',
+  sessionRevision: 0,
   email: VICTIM_EMAIL,
   name: 'Victim',
   avatar: null,
@@ -310,6 +311,22 @@ describe('log mode with WEB3AUTH_ALLOW_LEGACY_FALLBACK=false', () => {
     assert.equal(victim().web3authVerifier, ALLOWED_VERIFIER);
     assert.equal(jwt.decode(res.body.data.token).ver, 2, 'a verified session carries ver: 2');
     assert.equal(logged('legacy_login').length, 0);
+  });
+
+  it('requires new provider proof and binds the new session to the current revision', async () => {
+    const linked = {
+      ...victimRow(), id: 'reassigned', xid: null, name: null, email: 'attacker@example.com',
+      web3authVerifier: ALLOWED_VERIFIER, web3authVerifierId: 'attacker@example.com',
+      sessionRevision: 2, identityChangedAt: new Date(Date.now() + 10000),
+    };
+    prisma.user.rows.push(linked);
+    const stale = await post({ idToken: await mint(claims()) });
+    assert.equal(stale.status, 401);
+    assertNoSession(stale);
+    linked.identityChangedAt = new Date(Date.now() - 10000);
+    const fresh = await post({ idToken: await mint(claims()) });
+    assert.equal(fresh.status, 200);
+    assert.equal(jwt.decode(fresh.body.data.token).sessionRevision, 2);
   });
 
   it('logs a verified holder of the pair in (the good path still works)', async () => {

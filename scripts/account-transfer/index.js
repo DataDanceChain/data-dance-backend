@@ -33,7 +33,7 @@ function validate(cmd, r) {
   );
   if (cmd === 'plan' || cmd === 'apply') {
     check(
-      uuid(r.source) && uuid(r.target) && r.source !== r.target && ['replace', 'merge'].includes(r.mode),
+      uuid(r.source) && uuid(r.target) && r.source !== r.target && ['replace', 'merge', 'reassign'].includes(r.mode),
       'INVALID_PAIR_OR_MODE'
     );
   }
@@ -50,6 +50,7 @@ function validate(cmd, r) {
       'assetReview',
       'writeFreeze',
     ];
+    if (r.mode === 'reassign') keys.push('walletProof', 'sessionRollout');
     const review = r.review;
     check(
       review &&
@@ -58,7 +59,8 @@ function validate(cmd, r) {
           (k) => typeof review[k] === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{2,63}$/.test(review[k])
         ) &&
         review.sourceProof !== review.targetProof &&
-        r.keepSourceDisabled === true,
+        (r.mode === 'reassign' ? r.keepTargetDisabled === true && r.confirmWalletReplacement === true :
+          r.keepSourceDisabled === true),
       'REVIEW_REQUIRED'
     );
     if (cmd === 'apply') check(Number.isSafeInteger(r.validUntil), 'MISSING_EXPIRY');
@@ -77,7 +79,8 @@ async function receipt(tx, batch) {
 }
 function publicReceipt(row) {
   const { src, dst, ...safe } = row;
-  return { ...safe, state: row.restored ? 'rolled_back' : 'applied', sourceQuarantined: true };
+  return { ...safe, state: row.restored ? 'rolled_back' : 'applied', sourceQuarantined: row.mode !== 'reassign',
+    ...(row.mode === 'reassign' ? {targetQuarantined: !row.restored} : {}) };
 }
 
 async function prepare(tx, r, pair, users) {
@@ -155,6 +158,7 @@ async function run(tx, cmd, r) {
   if (cmd === 'status') return row ? publicReceipt(row) : { state: 'absent' };
   if (cmd === 'rollback') {
     check(row && row.result === r.result && row.plan === r.plan, 'RECEIPT_MISMATCH');
+    check((row.mode === 'reassign') === (r.mode === 'reassign'), 'MODE_MISMATCH');
     if (row.restored) return publicReceipt(row);
   } else if (row) {
     check(
@@ -187,6 +191,11 @@ async function run(tx, cmd, r) {
         ...pair
       );
     }
+  }
+  if (r.mode === 'reassign') {
+    await constraints(tx, pair, { identityOnly: true });
+    const preview = await require('./reassign')(tx, cmd, r, pair, users, row);
+    return preview || publicReceipt(await receipt(tx, r.batch));
   }
   await constraints(tx, pair);
   if (cmd === 'rollback') {

@@ -146,12 +146,12 @@ function newTicket() {
 }
 
 /** The consent-only session: `ddc_sso_` + HS256 JWT signed with SSO_SESSION_SECRET. */
-function signSsoSession({ userId, clientId, jti }, { ttlSec = sessionTtlSec(), now = Date.now() } = {}) {
+function signSsoSession({ userId, clientId, jti, sessionRevision }, { ttlSec = sessionTtlSec(), now = Date.now() } = {}) {
   const secret = sessionSecret();
   if (!secret) throw new Error('SSO_SESSION_SECRET is not configured');
   const iat = Math.floor(now / 1000);
   const token = jwt.sign(
-    { sub: userId, aud: SSO_SESSION_AUDIENCE, cid: clientId, jti, iat, exp: iat + ttlSec },
+    { sub: userId, sessionRevision, aud: SSO_SESSION_AUDIENCE, cid: clientId, jti, iat, exp: iat + ttlSec },
     secret,
     { algorithm: 'HS256' },
   );
@@ -177,7 +177,7 @@ function verifySsoSession(token) {
     });
     if (!claims || typeof claims.sub !== 'string' || !claims.sub) return null;
     if (typeof claims.cid !== 'string' || !claims.cid) return null;
-    return { userId: claims.sub, clientId: claims.cid, jti: claims.jti || null, exp: claims.exp };
+    return { userId: claims.sub, sessionRevision: claims.sessionRevision, clientId: claims.cid, jti: claims.jti || null, exp: claims.exp };
   } catch {
     return null;
   }
@@ -351,7 +351,10 @@ async function exchangeTicket(req, res, next, ticket, directId) {
     stage(req, 'session');
     const walletOpenId = configuredPlanet(client)
       ? await issueWalletOpen(prisma, row.id, bindInitiator(req, res)) : null;
-    const session = signSsoSession({ userId: user.id, clientId: row.clientId, jti: row.id });
+    if (user.identityChangedAt && (!row.createdAt || row.createdAt <= user.identityChangedAt)) {
+      return fail(res, 400, 'TICKET_INVALID', 'This sign-in link is no longer valid.');
+    }
+    const session = signSsoSession({ userId: user.id, sessionRevision: user.sessionRevision, clientId: row.clientId, jti: row.id });
     logger.info('sso.ticket_exchanged', {
       ticketId: row.id, userId: user.id, clientId: row.clientId, expiresIn: session.expiresIn,
     });

@@ -1,3 +1,4 @@
+const { matchesRevision } = require('../utils/sessionRevision');
 const jwt = require('jsonwebtoken');
 const { PrismaClient } = require('@prisma/client');
 const { createLogger } = require('../utils/logger');
@@ -67,6 +68,9 @@ exports.authenticate = async (req, res, next) => {
     }
 
     // 将用户信息添加到请求对象
+    if (!matchesRevision(user, decoded)) {
+      return res.status(401).json({ status: 'fail', code: 'SESSION_REVOKED', message: 'Sign in again.' });
+    }
     req.user = user;
     req.authClaims = decoded;
     next();
