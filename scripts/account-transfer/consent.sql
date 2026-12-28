@@ -20,7 +20,7 @@ REVOKE ALL ON ddc_account_ops.recovery_cases FROM PUBLIC;
 ALTER TABLE ddc_account_ops.recovery_cases ADD COLUMN IF NOT EXISTS initiated_at timestamptz;
 ALTER TABLE ddc_account_ops.recovery_cases ADD COLUMN IF NOT EXISTS initiated_digest text;
 
--- Provisioned by the identity review authority, read-only to the recovery worker.
+-- Fixture receipts for isolated manual recovery regression tests only.
 CREATE TABLE IF NOT EXISTS ddc_account_ops.manual_recovery_reviews (
   batch uuid PRIMARY KEY REFERENCES ddc_account_ops.recovery_cases(batch),
   document text NOT NULL CHECK (octet_length(document) BETWEEN 1 AND 4096),

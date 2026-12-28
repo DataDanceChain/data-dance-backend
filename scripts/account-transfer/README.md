@@ -22,7 +22,7 @@ Use `mode: "reassign"` only for a verified account recovery. Source A is the ori
 
 1. Confirm recovery of A through an approved independent channel. Confirm control of B's exact social identity, its mailbox and its wallet with a fresh signed challenge. Confirm the user accepts the different wallet, disposition of B's records and old-wallet implications. A matching email, a login conflict or an operator's direction cannot substitute for ownership proof. Check partner matching by issuer and subject, active partner sessions, current and historical assets, pending activity and alternate credentials.
 2. Apply the additive identity revision migration, regenerate Prisma and deploy every issuing and checking service including separate OTP, Web3Auth, consent, Developer and API workers. Verify stale and current sessions at each ingress. Freeze both accounts, drain queued jobs and in-flight logins, and clear outstanding authorization grants. Keep the recovery point and restricted operator journal available. If an existing journal accepts only business transfers, review its original constraint and apply [the operator upgrade](upgrade-identity.sql) with the journal owner.
-3. The generic CLI cannot apply identity reassignment outside the disposable regression database. The designated operator can initiate only the fixed, verified pair. Only a fresh destination confirmation can commit the reviewed case. A normal deployment neither publishes the recovery worker nor enrolls a live manual recovery authority.
+3. The generic CLI cannot apply identity reassignment outside the disposable regression database. The designated operator can initiate only the fixed, verified pair. Only a fresh destination confirmation can commit the reviewed case. A normal deployment does not publish the recovery worker.
 4. Retain the sealed preimage for rollback. Any changes to the protected records or reuse of an original login require separate review. Previously invalidated sessions must stay invalid.
 
 
@@ -95,17 +95,13 @@ The isolated HTTP worker in `src/recoveryServer.js` is separate from the API, lo
 
 For a wallet-signed case, an independent review service must already hold the recovery evidence, obtain informed signatures from both existing wallet owners on the exact case and plan, and attest the immutable document. A case also requires the existing operator review, session roll-out, write drain, assets and partner checks. No review private key belongs in this worker. Only the independent reviewer may provision or revoke a case. The worker needs a dedicated database role with no permission to insert cases or modify their documents, signatures or revocation status. The ordinary API may not access the operator schema. Do not route any real case through a shared operator login. A missing original signature requires a separate recovery process. A login at the destination cannot replace it.
 
-### Manual account recovery
+### Manual recovery simulation
 
-The designated operator sees a fixed pair of mailboxes in Members after independent verification. No ticket or proof is entered in the UI. The recipient signs in with a fresh email code and confirms the change. Both old sessions expire. The original Web3Auth wallet and its assets stay separate. The manual path requires no wallet signature.
+The manual review fixture is confined to a disposable PostgreSQL test cluster. It exercises the fixed mailbox pair in Members, a fresh destination email login, confirmation, revocation of existing sessions and rollback. The operator cannot edit the account pair or submit proof in the UI.
 
-The recovery worker consumes signed results from the identity review authority. It neither collects identity documents nor grants its own approvals. Verification covers the original holder’s consent to the exact recovery plan, the replacement identity and wallet review, both account revisions, the operator, expiry and environment. An operator cannot be the independent reviewer. Revoking or replacing an approval invalidates the pending confirmation.
+No live manual review issuer is configured or supported. Production rejects this fixture before looking up either account. Wallet-signed cases retain their existing ownership checks. Neither path transfers on-chain assets.
 
-Production reads the reviewed public trust policy shipped with the release. A case key must have a single valid independent authority for that database and approval period. The policy is empty in this release. No issuer is enrolled by building, deploying, changing a request or supplying a QA key. No signing service, private keys, customer identifiers or live approvals are included.
-
-Review evidence stays in the private operator schema. The worker locks the parent case and reads the separate receipt under a shared lock inside the same transaction. The lock-only column in the additive schema allows a limited locking privilege without granting changes to proof material. No grants or production schema changes run automatically.
-
-Release checks cover trust selection with a read-only simulated store and separately exercise both paths in disposable PostgreSQL. Neither test constitutes a live identity review, real mailbox test or partner acceptance.
+Release checks verify fixture isolation and run the manual and wallet-signed cases separately. These checks do not involve real users, mail delivery or partner systems.
 
 ### Confirmation flow
 

@@ -39,6 +39,7 @@ function readCase(row, config, now) {
   const doc = JSON.parse(row.document);
   const { request: r, issued, operator, sourceSignature, targetSignature, proofType } = doc;
   const manual = proofType === 'manual-review-v1';
+  check(!manual || process.env.NODE_ENV === 'test', 'INVALID_APPROVAL');
   check(
     manual ? !('sourceSignature' in doc || 'targetSignature' in doc) : proofType === undefined,
     'INVALID_APPROVAL'
