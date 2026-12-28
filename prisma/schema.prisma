@@ -8,6 +8,7 @@ datasource db {
 }
 
 model User {
+  backupMethods            AccountBackup[]
   id                       String                    @id @default(uuid())
   email                    String                    @unique
   password                 String?
@@ -1384,4 +1385,20 @@ model DeveloperSandboxGrant {
   expires   DateTime @db.Timestamptz(3)
 
   @@index([expires])
+}
+
+/// Optional alternate DDC sign-in. Never used to derive wallet addresses.
+model AccountBackup {
+  userId    String
+  provider  String
+  subject   String
+  mailbox   String? @unique
+  label     String
+  original  String
+  createdAt DateTime @default(now())
+  user      User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@id([userId, provider])
+  @@unique([provider, subject])
+  @@index([subject])
 }

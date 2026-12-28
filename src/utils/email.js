@@ -266,7 +266,20 @@ const sendLoginCodeEmail = async (to, code, { trackOtpReceipt = false, onTiming 
   return receipt && info.accepted?.length === 1 ? receipt : undefined;
 };
 
+async function sendBackupCode(to, code, purpose, provider) {
+  if (!loginTransport) throw new Error('Email unavailable');
+  const action = purpose === 'approve' ? 'approve adding ' + provider + ' as a new sign-in method'
+    : purpose === 'bind' ? 'add this backup email' : 'sign in with your backup email';
+  const info = await sendOtpOnce({
+    from: process.env.SMTP_FROM, to,
+    subject: 'DataDance account security',
+    text: 'Use ' + code + ' to ' + action + ' in DataDance Wallet. Expires in 5 minutes. Never share this code. If you did not request this, do not enter it.',
+  });
+  if (info.accepted?.length !== 1) throw new Error('Delivery failed');
+}
+
 module.exports = {
+  sendBackupCode,
   sendPromotionEmail,
   sendBulkPromotionEmails,
   sendLoginCodeEmail,

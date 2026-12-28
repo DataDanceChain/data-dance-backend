@@ -129,6 +129,10 @@ app.use('/api/app/journey-timing', journeyTiming(events => logger.info('wallet_j
 // Keep authenticated telemetry out of the general body parser and access logs.
 app.use('/api/app/usage', require('./routes/appUsage').appUsage());
 app.use(cors(corsOptions));
+// Handle OAuth callbacks and security codes before any URL or body logging.
+if (process.env.DDC_BACKUP_LOGIN === 'true') {
+  app.use('/api/account-security', require('./routes/accountSecurity')());
+}
 app.use('/sandbox', require('./routes/developerSandboxRoutes'));
 app.use(express.json({ limit: '20mb' }));
 // 访问日志里的 URL 脱敏：query 中的 token / code / ticket 等值不落盘

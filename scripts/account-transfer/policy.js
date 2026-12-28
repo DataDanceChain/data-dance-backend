@@ -71,6 +71,11 @@ const excludedSQL = Object.entries(excluded)
 
 async function constraints(tx, pair) {
   await verifySchema(tx, pair, check);
+  const [schema] = await tx.$queryRawUnsafe(`SELECT to_regclass('public."AccountBackup"') IS NOT NULL AS ready`);
+  if (schema.ready) {
+    const rows = await tx.$queryRawUnsafe('SELECT 1 FROM public."AccountBackup" WHERE "userId" IN ($1,$2) LIMIT 1', ...pair);
+    check(!rows.length, 'REVIEW_REQUIRED_backupIdentity');
+  }
   const blocked = await tx.$queryRawUnsafe(
     `WITH persons AS (
     SELECT lower(trim(email)) email, lower("walletAddress") address FROM public."User" WHERE id IN ($1,$2)),

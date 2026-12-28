@@ -41,7 +41,7 @@ async function requireUser(req, res, next) {
       });
     }
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    if (!decoded || typeof decoded.id !== 'string' || !decoded.id) {
+    if (!decoded || decoded.amr === 'backup' || typeof decoded.id !== 'string' || !decoded.id) {
       return res.status(401).json({
         error: 'login_required',
         error_description: 'Sign in with DataDance first.',

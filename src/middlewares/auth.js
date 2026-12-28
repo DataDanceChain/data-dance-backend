@@ -1,4 +1,4 @@
-const jwt = require('jsonwebtoken');
+const { restrictBackup, verifySession } = require('./backupSession');
 const { PrismaClient } = require('@prisma/client');
 const { createLogger } = require('../utils/logger');
 const {
@@ -36,7 +36,7 @@ exports.authenticate = async (req, res, next) => {
     }
 
     // 验证 token
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = verifySession(token);
 
     // A token without a user id is an auth failure, not a query to run.
     if (!decoded || typeof decoded.id !== 'string' || !decoded.id) {
@@ -45,6 +45,8 @@ exports.authenticate = async (req, res, next) => {
         message: '无效的认证令牌'
       });
     }
+
+    if (restrictBackup(req, res, decoded)) return;
 
     // 获取用户信息
     const user = await prisma.user.findUnique({

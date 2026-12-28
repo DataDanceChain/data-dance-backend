@@ -191,7 +191,7 @@ function developerRegistrationOpen() {
 function registrationDecision(user, claims, state = current()) {
   // A temporary email-code session carries ver:2 so Planet can open. That claim is not a
   // Web3Auth login, so it cannot register a developer client.
-  if (claims && claims.amr === 'email_otp') {
+  if (claims && ['email_otp', 'backup'].includes(claims.amr)) {
     if (state.mode === 'off') return { allowed: false, reason: 'closed' };
     return { allowed: false, reason: 'session_not_verified' };
   }
