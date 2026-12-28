@@ -133,6 +133,82 @@ function partnerPayload(user, scope = 'tge:identity tge:email tge:wallet') {
     },
   });
 }
+async function checkRetiredEmail(path, A, B, stale, rollback) {
+  assert.equal((await stale()).status, 401);
+  otp.resetEmailOtpState();
+  process.env.WEB3AUTH_VERIFY_MODE = 'enforce';
+  process.env.WEB3AUTH_CLIENT_ID = 'test-web3auth-client-id';
+  process.env.WEB3AUTH_ALLOWED_VERIFIERS = 'fixture-google';
+  const trusted = require('../../src/services/web3authIdentity');
+  const identity = async () =>
+    (
+      await trusted.resolveUser(
+        {
+          verifier: A.web3authVerifier,
+          verifierId: A.web3authVerifierId,
+          email: A.email,
+          emailVerified: true,
+        },
+        { db, walletAddress: A.walletAddress, prepareCreate: async () => ({ referralCode: 'FRESH0001' }) }
+      )
+    ).user;
+  let code;
+  const file = require.resolve('../../src/utils/email');
+  require.cache[file] = {
+    id: file,
+    filename: file,
+    loaded: true,
+    exports: {
+      async sendLoginCodeEmail(email, value) {
+        assert.equal(email, A.email);
+        code = value;
+      },
+    },
+  };
+  const express = require('express');
+  const app = express();
+  app.use(express.json());
+  app.use('/api/auth', require('../../src/routes/authRoutes'));
+  const post = (route, body) =>
+    require('supertest')(app)
+      .post('/api/auth/email-code/' + route)
+      .send(body);
+  const google = path === 'google-first' ? await identity() : null;
+  assert.equal((await post('send', { email: A.email })).status, 200);
+  assert.ok(code);
+  const response = await post('verify', { email: A.email, code });
+  assert.equal(response.status, 200);
+  const id = await who(response.body.data.token);
+  assert.equal(typeof id, 'string');
+  assert(![source, target].includes(id));
+  if (google) assert.equal(id, google.id);
+  const empty = await load(id);
+  assert.equal(Number(empty.totalPoints), 0);
+  assert.equal(await db.point.count({ where: { userId: id } }), 0);
+  assert.equal(await db.userTask.count({ where: { userId: id } }), 0);
+  assert.equal(empty.walletAddress, google ? A.walletAddress : null);
+  if (!google) {
+    await assert.rejects(resolve(A), { code: 'IDENTITY_CONFLICT' });
+    assert.equal((await load(id)).walletAddress, null);
+  }
+  assert.equal((await identity()).id, id);
+  assert.equal((await load(id)).walletAddress, A.walletAddress);
+  assert.equal(await resolve(B), source);
+  assert.equal((await load(source)).email, B.email);
+  assert.equal((await load(source)).totalPoints, A.totalPoints);
+  assert.equal((await load(source)).walletAddress, B.walletAddress);
+  assert.ok((await load(target)).disabledAt);
+  console.log(
+    path,
+    'fresh UUID, empty ledger and tasks, prior OTP refused, original wallet visible:',
+    !!empty.walletAddress
+  );
+  invoke('rollback', rollback, 'RETIRED_IDENTITY_REUSED');
+  assert.equal((await load(id)).email, A.email);
+  assert.equal(await who(response.body.data.token), id);
+  assert.equal((await load(source)).email, B.email);
+}
+
 async function main() {
   const guard = await one(
     `SELECT current_database()='ddc_transfer_test' AND current_user='ddc_fixture'
@@ -223,6 +299,9 @@ async function main() {
   const fresh = await session(B.email, source);
   for (const fn of [authenticate, developer]) assert.equal(await statusOf(fn, fresh), 200);
   const rollback = { ...apply, result: done.result };
+  if (['otp-first', 'google-first'].includes(process.argv[2])) {
+    return checkRetiredEmail(process.argv[2], A, B, stale, rollback);
+  }
   invoke('rollback', { ...rollback, result: '0'.repeat(64) }, 'RECEIPT_MISMATCH');
   await sql('UPDATE "User" SET name=$1 WHERE id=$2', 'changed', source);
   invoke('rollback', rollback, 'DATA_CHANGED');

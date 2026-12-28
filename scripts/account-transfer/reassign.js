@@ -112,6 +112,23 @@ module.exports = async function reassign(tx, cmd, r, pair, users, receipt) {
       saved.digest === saved.checksum && saved.digest === receipt.summary.beforeIdentity,
       'INVALID_BACKUP'
     );
+    // A fresh registration is a third account. Never reclaim it on a two-account rollback.
+    const [collision] = await tx.$queryRawUnsafe(
+      `SELECT EXISTS (
+         SELECT 1 FROM ${journal} j
+         CROSS JOIN LATERAL jsonb_each(j.backup) original
+         JOIN public."User" u ON (
+           lower(trim(u.email)) = lower(trim(original.value->>'email'))
+           OR lower(u."walletAddress") = lower(original.value->>'walletAddress')
+           OR (u."web3authVerifier" = original.value->>'web3authVerifier'
+               AND u."web3authVerifierId" = original.value->>'web3authVerifierId')
+         )
+         WHERE j.batch=$1::uuid AND u.id NOT IN ($2,$3)
+       ) AS taken`,
+      r.batch,
+      ...pair
+    );
+    check(!collision.taken, 'RETIRED_IDENTITY_REUSED');
   } else {
     check(!users.some((u) => u.disabled), 'ACCOUNT_DISABLED');
     check(

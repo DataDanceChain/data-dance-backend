@@ -77,3 +77,14 @@ PG_BIN=/absolute/path/to/postgresql/bin test/account-transfer/run.sh node test/a
 ```
 
 The harness initializes a disposable socket-only cluster, verifies isolation before schema creation and removes its own temporary directory. It exercises both modes, concurrent execution, the existing claim service and crawler hash implementation, stale plans, protected grants, partial failure in both directions, journal integrity, drift and idempotent rollback. No external identity, real mailbox, chain transaction or partner call is needed.
+
+### Retired mailbox regression
+
+Run each scenario in a separate disposable PostgreSQL cluster with PG_BIN set.
+
+```sh
+bash test/account-transfer/run.sh node test/account-transfer/reassign.cjs otp-first
+bash test/account-transfer/run.sh node test/account-transfer/reassign.cjs google-first
+```
+
+The new registration must have a distinct subject and no inherited tasks or points. These tests use in-memory mail and a synthetic verified identity at the resolver boundary. A verified original provider can still present its original wallet. Retiring the DDC login does not rotate that wallet. Refuse reversal with RETIRED_IDENTITY_REUSED if a third account now holds a saved email, provider pair or wallet. Keep all three accounts intact for review.
