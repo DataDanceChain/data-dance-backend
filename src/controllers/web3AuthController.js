@@ -1,5 +1,6 @@
 const { stage } = require('../utils/loginObservation');
 const prisma = require('../utils/prisma');
+const { revisionClaims, freshProviderProof } = require('../utils/sessionRevision');
 const { generateToken } = require('../utils/jwtUtils');
 const { createLogger } = require('../utils/logger');
 const referralService = require('../services/referralService');
@@ -316,6 +317,9 @@ async function verifiedLogin(req, res, { mode, referralCode, campaignSlug, invit
     },
   });
 
+  if (!freshProviderProof(resolved, payload.iat)) {
+    throw reply(401, { status: 'fail', code: 'SESSION_REVOKED', message: 'Sign in again.' });
+  }
   stage(req, 'accountFinish');
   if (action === 'created') {
     if (referrerId) await settleReferral(resolved.id, referrerId, campaignSlug, referralCode);
@@ -377,10 +381,10 @@ async function verifiedLogin(req, res, { mode, referralCode, campaignSlug, invit
   }
 
   const user = Object.keys(updateData).length
-    ? await prisma.user.update({ where: { id: resolved.id }, data: updateData })
+    ? await prisma.user.update({ where: { id: resolved.id, sessionRevision: resolved.sessionRevision ?? 0 }, data: updateData })
     : resolved;
 
-  const token = generateToken(user.id, { ver: 2 });
+  const token = generateToken(user.id, { ver: 2, ...revisionClaims(resolved) });
   logger.info('web3auth_login', {
     userId: user.id,
     action,
@@ -432,6 +436,9 @@ async function legacyLogin(req, res, { mode, referralCode, campaignSlug, inviteE
 
   // 3. 处理现有用户登录
   if (user) {
+    if (user.sessionRevision) {
+      throw reply(401, { status: 'fail', code: 'VERIFIED_LOGIN_REQUIRED', message: 'Sign in again.' });
+    }
     if (user.disabledAt) {
       throw reply(403, {
         status: 'fail',

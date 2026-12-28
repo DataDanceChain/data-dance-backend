@@ -1,4 +1,5 @@
 const express = require('express');
+const { matchesRevision } = require('../utils/sessionRevision');
 const jwt = require('jsonwebtoken');
 const prisma = require('../utils/prisma');
 const {
@@ -48,7 +49,7 @@ async function requireUser(req, res, next) {
       });
     }
     const user = await prisma.user.findUnique({ where: { id: decoded.id } });
-    if (!user || user.disabledAt) {
+    if (!user || user.disabledAt || !matchesRevision(user, decoded)) {
       return res.status(401).json({
         error: 'login_required',
         error_description: 'Sign in with DataDance first.',
