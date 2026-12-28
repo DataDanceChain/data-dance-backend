@@ -3,7 +3,7 @@
  * It may not change the password, bind or replace a wallet, or link X.
  */
 function rejectEmailOtpSession(req, res, next) {
-  if (req.authClaims && req.authClaims.amr === 'email_otp') {
+  if (req.authClaims && ['email_otp', 'backup'].includes(req.authClaims.amr)) {
     return res.status(403).json({
       status: 'fail',
       code: 'EMAIL_OTP_SESSION_RESTRICTED',

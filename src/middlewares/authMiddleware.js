@@ -1,4 +1,4 @@
-const jwt = require('jsonwebtoken');
+const { restrictBackup, verifySession } = require('./backupSession');
 const { PrismaClient } = require('@prisma/client');
 const { createLogger } = require('../utils/logger');
 const {
@@ -35,7 +35,7 @@ const protect = async (req, res, next) => {
     }
 
     // 验证 token
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = verifySession(token);
 
     // A token without a user id (e.g. an ops token signed with the same secret)
     // is an auth failure, not a query to run.
@@ -45,6 +45,8 @@ const protect = async (req, res, next) => {
         message: UNAUTHORIZED_MESSAGE
       });
     }
+
+    if (restrictBackup(req, res, decoded)) return;
 
     // 检查用户是否存在
     const currentUser = await prisma.user.findUnique({
