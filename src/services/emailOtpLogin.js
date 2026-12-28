@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { normalizeEmail, isValidEmail } = require('../utils/emailMask');
+const { revisionClaims, matchesRevision } = require('../utils/sessionRevision');
 const { generateToken } = require('../utils/jwtUtils');
 const { withDisplayReferralCode } = require('../utils/referralCodeFormat');
 
@@ -153,7 +154,7 @@ async function requestEmailLoginCode({
       // Same accepted body as a real send. The address is not told whether an account exists.
       return { status: 200, reason: 'accepted', body: ACCEPTED };
     }
-    pendingEntry = { register: false, userId: match.id };
+    pendingEntry = { register: false, userId: match.id, ...revisionClaims(match) };
   }
 
   const code = randomCode();
@@ -173,7 +174,7 @@ async function requestEmailLoginCode({
 function sessionFor(user) {
   // ver:2 lets Planet and the other SSO hand-off accept the session while Web3Auth is down.
   // amr marks it so wallet rebinding, password changes, and X linking stay closed.
-  const token = generateToken(user.id, { ver: 2, amr: 'email_otp' });
+  const token = generateToken(user.id, { ver: 2, amr: 'email_otp', ...revisionClaims(user) });
   return {
     status: 200,
     reason: 'verified',
@@ -243,7 +244,7 @@ async function verifyEmailLoginCode({
     return unavailable('db_lookup_failed');
   }
   if (!eligibleUser(user) || normalizeEmail(user.email) !== email) return invalidCode();
-  if (!entry.register && user.id !== entry.userId) return invalidCode();
+  if (!matchesRevision(user, entry) || (!entry.register && user.id !== entry.userId)) return invalidCode();
 
   const result = sessionFor(user);
   return entry.receipt ? { ...result, receipt: entry.receipt } : result;

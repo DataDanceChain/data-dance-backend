@@ -792,6 +792,23 @@ describe('App page session (decision 37)', () => {
     assert.equal(row.consumedAt, null);
   });
 
+  it('refuses a previously consumed consent ticket after the identity changes', async () => {
+    const session = (await handoff()).body.data.session_token;
+    const account = prisma.store.user.find(u => u.id === cUser.id);
+    const saved = account.sessionRevision;
+    try {
+      account.sessionRevision = 1;
+      const requestId = await authorizeRequestId();
+      const summary = await request(server).get('/api/oauth/requests/' + requestId).set('Authorization', 'Bearer ' + session);
+      const consent = await consentCall(session).send({ requestId, allow: true });
+      assert.equal(summary.status, 401);
+      assert.equal(consent.status, 401);
+      assert.equal(consent.body.code, 'SSO_SESSION_EXPIRED');
+    } finally {
+      account.sessionRevision = saved;
+    }
+  });
+
   it('stays consent-only for its whole life', async () => {
     const session = (await handoff()).body.data.session_token;
     assert.equal((await approve(session)).consent.status, 200);

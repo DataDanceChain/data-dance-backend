@@ -9,6 +9,7 @@ const { PARTNER_REALM, verifyClientSecret } = require('../constants/partnerClien
 const { loadPartnerTokenClient } = require('../services/ssoDeveloperClient');
 const { corsOrigins } = require('../constants/corsOrigins');
 const { appPublicUrl } = require('../constants/lifeContext');
+const { matchesRevision } = require('../utils/sessionRevision');
 const { verifySsoSession, looksLikeSsoSession, ssoSessionRefusal } = require('./ssoRoutes');
 const {
   OAuthError,
@@ -194,7 +195,7 @@ function consentPrincipal(fallback) {
         return ssoSessionExpired(res);
       }
       const user = await prisma.user.findUnique({ where: { id: claims.userId } });
-      if (!user) return ssoSessionExpired(res);
+      if (!user || user.disabledAt || !matchesRevision(user, claims)) return ssoSessionExpired(res);
       req.user = withoutUserSecrets(user);
       // Consumed by decideConsent as ctx.clientId: the session may only answer for its client.
       req.ssoSession = { clientId: claims.clientId, jti: claims.jti };

@@ -35,6 +35,8 @@ model User {
   web3authVerifierId       String?
   web3authLinkedAt         DateTime?
   disabledAt               DateTime?
+  sessionRevision          Int                       @default(0)
+  identityChangedAt        DateTime?
   createdActivities        Activity[]
   activityClaims           ActivityClaim[]
   transactions             AssetTransaction[]

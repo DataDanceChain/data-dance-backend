@@ -2,7 +2,7 @@
 // address are literals. Never prefer an exact-case row over a case collision.
 function findUsersByEmail(prisma, email) {
   return prisma.$queryRaw`
-    SELECT "id", "email", "web3authVerifier", "disabledAt"
+    SELECT "id", "email", "web3authVerifier", "disabledAt", "sessionRevision"
     FROM "User" WHERE lower("email") = lower(${email}) LIMIT 2
   `;
 }
