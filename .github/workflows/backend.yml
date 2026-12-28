@@ -26,3 +26,21 @@ jobs:
           test/unit/loginObservation.test.js
           test/unit/appVersionPolicy.test.js
           test/unit/crawlerValidation.test.js
+      - name: Generate the client for identity and session checks
+        run: yarn prisma generate
+      - name: Exercise application and consent sessions
+        env:
+          NODE_ENV: test
+        run: >-
+          node --test --test-concurrency=1
+          test/unit/authMiddlewareErrors.test.js
+          test/unit/emailOtpLogin.test.js
+          test/unit/emailOtpHttp.test.js
+          test/unit/web3authLogin.test.js
+          test/unit/ssoHandoff.test.js
+      - name: Check cutover and rollback in disposable PostgreSQL clusters
+        run: |
+          PG_BIN="$(pg_config --bindir)"
+          export PG_BIN
+          bash test/account-transfer/run.sh node test/account-transfer/reassign.cjs
+          bash test/account-transfer/run.sh node test/account-transfer/exercise.cjs
