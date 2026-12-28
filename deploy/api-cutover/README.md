@@ -54,3 +54,21 @@ keep both the candidate and its rollback target on that same storage.
 Retirement of the whole old API additionally requires an ownership inventory
 for all other routes. In particular, do not expire the crawler idempotency
 cache on the email or OAuth timer.
+
+## Release inventory and convergence
+
+Use one backend image digest per release, with explicit role configuration. Keep routing and worker count separate from image identity. During convergence, list every exception in the release manifest. A valid comparison against a transitional manifest establishes consistency with that manifest only. It does not establish that the roles are interchangeable.
+
+Run `python3 deploy/api-cutover/release-audit.py < approved.json` on the Docker host. It reads the selected containers, application source hashes and aggregate PostgreSQL connection counts. Run `python3 deploy/api-cutover/test-release-audit.py` for the local checks. Keep deployment names and output in the private release directory.
+
+- `roles` maps role names to container names and must include `api`. Verify the effective reverse proxy, socket services and image pins independently before assigning roles.
+- `standby` lists other running containers for connection attribution. The name does not certify that they are safe to stop. Attribution assumes one Docker network with distinct client addresses and no connection proxy.
+- `expected` maps each role to its approved `image` (Docker image ID), `source`, `schema`, `guards` and boolean `shared`. The last field reports the environment flag only. The guard fingerprint covers selected source files. Verify the full image digest against the registry before deployment.
+- A missing expected set returns a failing inventory with the observed facts. Review against the release artifacts, do not automatically approve observations. A mismatch, missing revision columns in the generated client, restart or unavailable dependency fails the check.
+
+### Cutover order
+
+1. Test a single build on the existing role matrix, including anti-abuse checks, delivery retries, old and new sessions, consent and partner token revocation. Include the primary API and recovery image. Prove cross-process state persistence before switching an issuer.
+2. Apply additive migrations first. Prepare the candidate and the previous compatible digest with identical shared authentication settings. Rehearse one role at a time with synthetic accounts and verify both ingress paths. Keep the previously serving instance until in-flight operations drain.
+3. Switch the ingress, verify the active routes and run the inventory again. Require successful public and authenticated checks before retirement. After an identity change, rollback must still enforce the current session revision.
+4. Stop superseded services only after checking traffic, scheduled jobs, socket activation, dependency chains and rollback readiness. Retain the previous compatible image cold. Verify the connection budget and restart behavior after cutover.
