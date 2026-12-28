@@ -2,12 +2,7 @@
 # then the runner copies /app wholesale). Anything not listed here ends up in
 # the image, so secrets and local artefacts must be excluded here.
 #
-# What the image needs at runtime and must stay: package.json + lockfiles,
-# src/ (incl. src/contracts/*.json), prisma/ (schema + migrations), config/,
-# public/, scripts/ (operators run them inside the container), env.example,
-# nodemon.json/tsconfig.json/next.config.ts, and the four keys_fixed/ files the
-# code reads (see the end of this file).
-
+# Wallet certificates are mounted read-only at runtime.
 # --- Environment files: never bake configuration or secrets into the image ---
 **/.env
 **/.env.*
@@ -101,16 +96,5 @@ out/
 *.tsbuildinfo
 .vercel
 
-# --- keys_fixed/: only the files the running code opens ---------------------
-# src/controllers/passWebServiceController.js builds an APNs provider from
-# keys_fixed/apn_key.p8 when the module loads (the app does not boot without
-# it), and src/controllers/passController.js reads the three Wallet pass
-# certificates. Every other file in keys_fixed/ (backups, .p12 exports, ...)
-# stays out. These come last so they win over the key patterns above.
-# Moving them to a read-only mount instead of the image is the follow-up once
-# the keys are rotated (reports/2026-09-29-公开仓库中的密钥.md).
-keys_fixed/*
-!keys_fixed/apn_key.p8
-!keys_fixed/wwdr.pem
-!keys_fixed/signerCert.pem
-!keys_fixed/signerKey.pem
+keys_fixed/
+**/keys_fixed/

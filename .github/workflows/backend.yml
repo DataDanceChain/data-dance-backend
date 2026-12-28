@@ -1,6 +1,13 @@
 name: Backend contracts
 
 on:
+  workflow_dispatch:
+    inputs:
+      format:
+        type: choice
+        options: [bundle, image]
+        default: bundle
+        required: true
   pull_request:
   push:
     branches: [main]
@@ -11,7 +18,7 @@ permissions:
 jobs:
   contracts:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,27 +26,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      # Match the Dockerfile's lockfile precedence. These tests need no Prisma client.
       - run: yarn install --frozen-lockfile --ignore-scripts --non-interactive
-      - run: >-
-          node --test --test-concurrency=1
-          test/unit/loginObservation.test.js
-          test/unit/appVersionPolicy.test.js
-          test/unit/crawlerValidation.test.js
-      - name: Generate the client for identity and session checks
-        run: yarn prisma generate
-      - name: Exercise application and consent sessions
+      - name: Verify pull requests and main without building an image
+        if: github.event_name != 'workflow_dispatch'
+        run: bash deploy/api-cutover/check-release.sh
+      - name: Build requested release
+        if: github.event_name == 'workflow_dispatch'
         env:
-          NODE_ENV: test
-        run: >-
-          node --test --test-concurrency=1
-          test/unit/authMiddlewareErrors.test.js
-          test/unit/emailOtpLogin.test.js
-          test/unit/emailOtpHttp.test.js
-          test/unit/web3authLogin.test.js
-          test/unit/ssoHandoff.test.js
-      - name: Check session revocation in disposable PostgreSQL
-        run: |
-          PG_BIN="$(pg_config --bindir)"
-          export PG_BIN
-          bash test/account-transfer/run.sh node test/account-transfer/session-guard.cjs
+          FORMAT: ${{ inputs.format }}
+        run: bash deploy/api-cutover/build-release.sh "$FORMAT" "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: backend-${{ github.sha }}-${{ inputs.format }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 1

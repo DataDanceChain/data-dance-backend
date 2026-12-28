@@ -72,3 +72,18 @@ Run `python3 deploy/api-cutover/release-audit.py < approved.json` on the Docker 
 2. Apply additive migrations first. Prepare the candidate and the previous compatible digest with identical shared authentication settings. Rehearse one role at a time with synthetic accounts and verify both ingress paths. Keep the previously serving instance until in-flight operations drain.
 3. Switch the ingress, verify the active routes and run the inventory again. Require successful public and authenticated checks before retirement. After an identity change, rollback must still enforce the current session revision.
 4. Stop superseded services only after checking traffic, scheduled jobs, socket activation, dependency chains and rollback readiness. Retain the previous compatible image cold. Verify the connection budget and restart behavior after cutover.
+
+## Build locally or on GitHub
+
+Use a fresh checkout at the desired commit, Node 22, Yarn 1.22.22, Python 3 and PostgreSQL server tools. Run as an unprivileged user. Set PG_BIN to the directory containing initdb if pg_config is unavailable.
+
+```bash
+yarn install --frozen-lockfile --ignore-scripts --non-interactive
+bash deploy/api-cutover/build-release.sh bundle ../backend-source
+bash deploy/api-cutover/build-release.sh image ../backend-linux
+(cd ../backend-linux && shasum -a 256 -c SHA256SUMS)
+```
+
+Choose one command after installing dependencies. The bundle is a Git source archive for a trusted builder. Image mode requires Docker and Linux amd64 support, and also exports an offline image. Use a fresh output path. Mount the approved keys_fixed directory read-only at /app/keys_fixed when running the service. No private key belongs in a build context.
+
+The manual Backend contracts workflow runs the same script on a selected ref. Artifacts on this public repository must contain public build inputs only. Standard pull requests and main pushes run checks without an image build. Neither path deploys. For promotion, verify the trusted commit and artifact checksum, then use the same image ID across roles. Rebuilding the same commit can yield a different image because the base tag and OS package updates can move. Keep a compatible previous image for rollback. Retain production overlays until all role tests in the cutover order pass.

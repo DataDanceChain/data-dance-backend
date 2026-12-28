@@ -10,6 +10,7 @@ services:
       - ./src:/app/src      # 挂载本地 src 目录到容器
       - ./prisma:/app/prisma
       - ./keys:/app/keys
+      - ./keys_fixed:/app/keys_fixed:ro
       - ./scripts:/app/scripts
       - ./public:/app/public
       - ./package.json:/app/package.json
