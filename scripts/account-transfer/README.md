@@ -1,8 +1,8 @@
-# DDC account business data transfer
+# DDC account operations
 
-Operator CLI for two existing, verified DDC accounts. Run from the backend root on a trusted operator host. No HTTP route, application restart, login bypass or client release is involved. A login conflict alone never authorizes a transfer.
+Operator CLI for two existing, verified DDC accounts. Run from the backend root on a trusted operator host. Generic CLI commands have no HTTP binding. A separate opt-in recovery worker handles only pre-approved cases. Deploy session guards before using identity reassignment. A login conflict alone never authorizes a transfer.
 
-## Decision and scope
+## Business transfers
 
 | Data | `merge` | `replace` |
 |---|---|---|
@@ -15,6 +15,16 @@ Operator CLI for two existing, verified DDC accounts. Run from the backend root 
 Recompute user-scoped social hashes. Reject conflicting records, ambiguous rewards, multiple parents, cycles, unresolved grants, active operations, protected roles, financial records, outstanding privacy matters, unsupported ledgers and unsafe schema dependencies. Review refusals individually. Never bypass them by deleting rows. Source and destination points must each agree with the ledger before transfer. The source ends at zero with its referral code retired and login disabled.
 
 Both account IDs, mailboxes, Web3Auth identities, addresses, authentication records, settings, consent and profile data remain attached to their original owners. The target keeps its existing login provider. The CLI does not transfer funds, revoke tokens, migrate partner databases, grant consent or validate chain balances. Verify those conditions independently. A partner keyed by the old subject needs its own reconciliation and rollback plan.
+
+## Identity reassignment
+
+Use `mode: "reassign"` only for a verified account recovery. Source A is the original account to **retain**. Target B supplies the replacement mailbox, Web3Auth provider pair and its verified wallet. B becomes disabled with a reserved invalid mailbox, no active wallet or provider and its original business records intact for review. The original A wallet and its assets remain separate. This operation gives no access to that wallet.
+
+1. Confirm recovery of A through an approved independent channel. Confirm control of B's exact social identity, its mailbox and its wallet with a fresh signed challenge. Confirm the user accepts the different wallet, disposition of B's records and old-wallet implications. A matching email, a login conflict or an operator's direction cannot substitute for ownership proof. Check partner matching by issuer and subject, active partner sessions, current and historical assets, pending activity and alternate credentials.
+2. Apply the additive identity revision migration, regenerate Prisma and deploy every issuing and checking service including separate OTP, Web3Auth, consent, Developer and API workers. Verify stale and current sessions at each ingress. Freeze both accounts, drain queued jobs and in-flight logins, and clear outstanding authorization grants. Keep the recovery point and restricted operator journal available. If an existing journal accepts only business transfers, review its original constraint and apply [the operator upgrade](upgrade-identity.sql) with the journal owner.
+3. The generic CLI cannot apply identity reassignment outside the disposable regression database. The designated operator can initiate only the fixed, verified pair. Only a fresh destination confirmation can commit the reviewed case. A normal deployment neither publishes the recovery worker nor enrolls a live manual recovery authority.
+4. Retain the sealed preimage for rollback. Any changes to the protected records or reuse of an original login require separate review. Previously invalidated sessions must stay invalid.
+
 
 ## Operating procedure
 
@@ -66,3 +76,46 @@ PG_BIN=/absolute/path/to/postgresql/bin test/account-transfer/run.sh node test/a
 ```
 
 The harness initializes a disposable socket-only cluster, verifies isolation before schema creation and removes its own temporary directory. It exercises both modes, concurrent execution, the existing claim service and crawler hash implementation, stale plans, protected grants, partial failure in both directions, journal integrity, drift and idempotent rollback. No external identity, real mailbox, chain transaction or partner call is needed.
+
+### Retired mailbox regression
+
+Run each scenario in a separate disposable PostgreSQL cluster with PG_BIN set.
+
+```sh
+bash test/account-transfer/run.sh node test/account-transfer/reassign.cjs otp-first
+bash test/account-transfer/run.sh node test/account-transfer/reassign.cjs google-first
+```
+
+The new registration must have a distinct subject and no inherited tasks or points. These tests use in-memory mail and a synthetic verified identity at the resolver boundary. A verified original provider can still present its original wallet. Retiring the DDC login does not rotate that wallet. Refuse reversal with RETIRED_IDENTITY_REUSED if a third account now holds a saved email, provider pair or wallet. Keep all three accounts intact for review.
+
+
+## Consented recovery worker
+
+The isolated HTTP worker in `src/recoveryServer.js` is separate from the API, login service and Admin UI. It is disabled by default. It cannot create cases, issue credentials, sign for either wallet, initiate transfers by mailbox, or roll back a transfer. The Admin UI can start a reviewed case only. It cannot finalize it.
+
+For a wallet-signed case, an independent review service must already hold the recovery evidence, obtain informed signatures from both existing wallet owners on the exact case and plan, and attest the immutable document. A case also requires the existing operator review, session roll-out, write drain, assets and partner checks. No review private key belongs in this worker. Only the independent reviewer may provision or revoke a case. The worker needs a dedicated database role with no permission to insert cases or modify their documents, signatures or revocation status. The ordinary API may not access the operator schema. Do not route any real case through a shared operator login. A missing original signature requires a separate recovery process. A login at the destination cannot replace it.
+
+### Manual account recovery in isolated QA
+
+The operator reviews an existing verified case in Members. The panel shows only the fixed mailbox pair and the effects of the change. Evidence references stay server-side. The operator starts the case once. The recipient requests a new email code, signs in and confirms the exact change. The worker rechecks the approval at confirmation. No wallet signs in this test path. The original Web3Auth wallet is not recovered or transferred.
+
+The isolated test exercises a second authority for the recovery evidence. It verifies an independent receipt covering original ownership, reviewed wallet bindings, account revisions, the exact plan, operator, expiry and both accounts. The initiating operator cannot submit or sign the receipt through the UI. Never send review metadata to the recipient. Revocation or a change to the receipt invalidates pending consent. The test fixture supplies evidence for simulated accounts only. No live review authority is connected. Production cannot consume the test records.
+
+Coverage runs in the disposable PostgreSQL harness with the manual review suite and the wallet signature suite separately. Neither suite exercises a live identity review, a real mailbox or a partner system.
+
+### Confirmation flow
+
+Only the pinned case can be reviewed. The operator must sign in after approval. The destination user must request a new email code after initiation and then sign in. Existing sessions cannot confirm the case. Sessions and the destination confirmation have a five-minute freshness limit. Approval expires within fifteen minutes. Requests use bearer authentication on the same trusted origin. Exclude request and response payloads and credentials from logs. Reject untrusted origins and apply request limits at the private ingress.
+
+| Endpoint | Caller | Purpose |
+| --- | --- | --- |
+| GET /api/recovery/review | Designated operator | Inspect the approved change and initiation state |
+| POST /api/recovery/initiate | Designated operator | Start the case without moving data |
+| GET /api/recovery/pending | New destination email session | Inspect the masked source and the intended destination |
+| POST /api/recovery/confirm | Same destination account | Confirm, apply, revoke both sessions and consume the case in one transaction |
+
+The console and Wallet panels are off by default. Old pending cases cannot be upgraded into accepted cases. Discard expired approvals and start a fresh review.
+
+Writes accept only the case identifier, document digest and explicit acceptance. No account selectors, credentials or proof references are accepted in request bodies. A conflict or expired grant requires rechecking the case. For a lost response, check the private receipt rather than initiating a new change. Rollback stays outside HTTP and cannot reactivate old sessions.
+
+Run `test/account-transfer/execute-http.cjs` with the disposable PostgreSQL harness. Its temporary signers, in-memory mail and synthetic users are not operational evidence. No public registration, production signing or change of environment permissions is included.

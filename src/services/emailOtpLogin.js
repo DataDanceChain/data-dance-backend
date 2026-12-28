@@ -171,10 +171,10 @@ async function requestEmailLoginCode({
   return { status: 200, reason: 'accepted', body: ACCEPTED };
 }
 
-function sessionFor(user) {
+function sessionFor(user, issuedAt) {
   // ver:2 lets Planet and the other SSO hand-off accept the session while Web3Auth is down.
   // amr marks it so wallet rebinding, password changes, and X linking stay closed.
-  const token = generateToken(user.id, { ver: 2, amr: 'email_otp', ...revisionClaims(user) });
+  const token = generateToken(user.id, { ver: 2, amr: 'email_otp', ...(Number.isSafeInteger(issuedAt) ? { otpStartedAt: issuedAt } : {}), ...revisionClaims(user) });
   return {
     status: 200,
     reason: 'verified',
@@ -246,7 +246,7 @@ async function verifyEmailLoginCode({
   if (!eligibleUser(user) || normalizeEmail(user.email) !== email) return invalidCode();
   if (!matchesRevision(user, entry) || (!entry.register && user.id !== entry.userId)) return invalidCode();
 
-  const result = sessionFor(user);
+  const result = sessionFor(user, entry.issuedAt);
   return entry.receipt ? { ...result, receipt: entry.receipt } : result;
 }
 

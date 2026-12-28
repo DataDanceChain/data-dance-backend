@@ -20,6 +20,7 @@ function protectOps(req, res, next) {
     if (decoded.type !== OPS_TOKEN_TYPE) {
       return res.status(403).json({ status: 'fail', message: 'Invalid ops token' });
     }
+    req.opsRecoveryClaims = { subject: decoded.sub, role: decoded.role, issued: decoded.iat, expires: decoded.exp };
     req.opsAdmin = { username: decoded.sub, role: decoded.role === 'demo' ? 'demo' : 'admin' };
     next();
   } catch (error) {

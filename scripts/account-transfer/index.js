@@ -33,7 +33,7 @@ function validate(cmd, r) {
   );
   if (cmd === 'plan' || cmd === 'apply') {
     check(
-      uuid(r.source) && uuid(r.target) && r.source !== r.target && ['replace', 'merge'].includes(r.mode),
+      uuid(r.source) && uuid(r.target) && r.source !== r.target && ['replace', 'merge', 'reassign'].includes(r.mode),
       'INVALID_PAIR_OR_MODE'
     );
   }
@@ -50,6 +50,7 @@ function validate(cmd, r) {
       'assetReview',
       'writeFreeze',
     ];
+    if (r.mode === 'reassign') keys.push('walletProof', 'sessionRollout');
     const review = r.review;
     check(
       review &&
@@ -58,7 +59,8 @@ function validate(cmd, r) {
           (k) => typeof review[k] === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{2,63}$/.test(review[k])
         ) &&
         review.sourceProof !== review.targetProof &&
-        r.keepSourceDisabled === true,
+        (r.mode === 'reassign' ? r.keepTargetDisabled === true && r.confirmWalletReplacement === true :
+          r.keepSourceDisabled === true),
       'REVIEW_REQUIRED'
     );
     if (cmd === 'apply') check(Number.isSafeInteger(r.validUntil), 'MISSING_EXPIRY');
@@ -77,7 +79,8 @@ async function receipt(tx, batch) {
 }
 function publicReceipt(row) {
   const { src, dst, ...safe } = row;
-  return { ...safe, state: row.restored ? 'rolled_back' : 'applied', sourceQuarantined: true };
+  return { ...safe, state: row.restored ? 'rolled_back' : 'applied', sourceQuarantined: row.mode !== 'reassign',
+    ...(row.mode === 'reassign' ? {targetQuarantined: !row.restored} : {}) };
 }
 
 async function prepare(tx, r, pair, users) {
@@ -155,6 +158,7 @@ async function run(tx, cmd, r) {
   if (cmd === 'status') return row ? publicReceipt(row) : { state: 'absent' };
   if (cmd === 'rollback') {
     check(row && row.result === r.result && row.plan === r.plan, 'RECEIPT_MISMATCH');
+    check((row.mode === 'reassign') === (r.mode === 'reassign'), 'MODE_MISMATCH');
     if (row.restored) return publicReceipt(row);
   } else if (row) {
     check(
@@ -187,6 +191,11 @@ async function run(tx, cmd, r) {
         ...pair
       );
     }
+  }
+  if (r.mode === 'reassign') {
+    await constraints(tx, pair, { identityOnly: true });
+    const preview = await require('./reassign')(tx, cmd, r, pair, users, row);
+    return preview || publicReceipt(await receipt(tx, r.batch));
   }
   await constraints(tx, pair);
   if (cmd === 'rollback') {
@@ -252,7 +261,20 @@ async function main() {
   const { PrismaClient } = require('@prisma/client');
   const db = new PrismaClient({ datasources: { db: { url: explicitUrl } }, log: [] });
   try {
-    const result = await db.$transaction((tx) => run(tx, cmd, r), {
+    const result = await db.$transaction(async (tx) => {
+      // A CLI invocation has no destination consent or verified recovery case.
+      // Direct identity writes are confined to the disposable regression cluster.
+      if (cmd === 'apply' && r.mode === 'reassign') {
+        check(r.environment === 'test' && process.env.DDC_TRANSFER_DATABASE === 'ddc_transfer_test'
+          && process.env.PGHOST?.startsWith('/'), 'RECOVERY_CONFIRMATION_REQUIRED');
+        const [cluster] = await tx.$queryRaw`SELECT current_database()='ddc_transfer_test'
+          AND current_user='ddc_fixture' AND inet_server_addr() IS NULL
+          AND current_setting('listen_addresses')=''
+          AND current_setting('unix_socket_directories')=${process.env.PGHOST} AS fixture`;
+        check(cluster?.fixture, 'RECOVERY_CONFIRMATION_REQUIRED');
+      }
+      return run(tx, cmd, r);
+    }, {
       isolationLevel: 'Serializable',
       timeout: 30000,
     });
@@ -261,7 +283,14 @@ async function main() {
     await db.$disconnect();
   }
 }
-main().catch((e) => {
+// HTTP callers have no access to the generic CLI or the rollback command.
+exports.applyConsentedIdentity = async (tx, request) => {
+  check(request.mode === 'reassign', 'MODE_MISMATCH');
+  validate('apply', request);
+  return run(tx, 'apply', request);
+};
+
+if (require.main === module) main().catch((e) => {
   const error =
     e instanceof Refusal ? e.message : e instanceof SyntaxError ? 'INVALID_JSON' : 'DATABASE_ERROR';
   const code = e.meta?.code || e.code;
