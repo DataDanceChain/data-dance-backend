@@ -60,6 +60,9 @@ def read(lines, start, asof, versions, pages=None):
                 continue
             if not start - m.WAIT <= received <= asof:
                 continue
+            # All collector lines establish coverage, including page-only windows.
+            # evidence ignores non-journey event types when building login flows.
+            state.evidence(line, asof)
             if pages is not None and b'wallet_page_vital' in line:
                 try:
                     row = json.loads(line.partition(b' ')[2])
@@ -68,7 +71,6 @@ def read(lines, start, asof, versions, pages=None):
                         continue
                 except (ValueError, RecursionError):
                     continue
-            state.evidence(line, asof)
             if b'loginFailures' not in line:
                 continue
             row = json.loads(line.partition(b' ')[2])

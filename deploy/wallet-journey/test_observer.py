@@ -39,6 +39,18 @@ class Observer(unittest.TestCase):
         summary['partial'] = True
         self.assertNotIn('web/24h/slow_lcp_p75', guard.signals(snapshot))
 
+    def test_page_only_window_preserves_coverage_without_using_yesterdays_budget(self):
+        today = T + 24 * login_report.HOUR
+        current = vital(2, 1200).replace(m.date(T).encode(), m.date(today).encode())
+        pages = Pages(since=today)
+        with patch.object(m, 'MAX_FLOWS', 1):
+            state, _ = login_report.read([vital(1, 5000), current], T, today+1, [RELEASE], pages)
+        self.assertEqual(state.first_log, T)
+        self.assertFalse(state.flows)
+        self.assertFalse(state.invalid_rows)
+        self.assertFalse(pages.full)
+        self.assertEqual(pages.summary(today, today+1)['platforms']['web']['n'], 1)
+
     def test_platform_without_version_or_method_and_native_gaps(self):
         lines = []
         for n in range(30):

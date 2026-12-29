@@ -146,7 +146,7 @@ def collect(worker, now):
         start = end - 48*HOUR
         from release_registry import registry
         versions, _ = registry(ROOT.parent)
-        pages = Pages()
+        pages = Pages(since=now-24*HOUR)
         state, reasons = report.read(report.logs(start-m.WAIT,now),start,now,versions,pages)
         result['lcp24h'] = pages.summary(now-24*HOUR, now)
         result['lcp24h']['partial'] = state.first_log > now-24*HOUR

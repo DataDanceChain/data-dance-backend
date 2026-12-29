@@ -5,11 +5,15 @@ import summarize as m
 
 
 class Pages:
-    def __init__(self):
+    def __init__(self, since=None):
+        self.since = since
         self.samples = {}
         self.full = False
 
     def record(self, event, received):
+        # The login reader scans two days. Reserve the page budget for the last day.
+        if self.since is not None and received < self.since:
+            return
         if not isinstance(event, dict) or set(event) != {'platform','stage','flow','release','lcpMs'}:
             return
         key, platform, value = event['flow'], event['platform'], event['lcpMs']
