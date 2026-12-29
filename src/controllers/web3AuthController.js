@@ -623,6 +623,9 @@ exports.web3authLogin = async (req, res) => {
             status: 'fail',
             code: error.code,
             message: error.message,
+            ...(error.details && error.details.existingLoginMethod && {
+              existingLoginMethod: error.details.existingLoginMethod,
+            }),
           });
         }
       }

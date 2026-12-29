@@ -499,4 +499,47 @@ describe('WEB3AUTH_ALLOWED_VERIFIERS over HTTP (item 2)', () => {
     assert.equal(res.body.code, 'IDENTITY_CONFLICT');
     assertNoSession(res);
   });
+
+  it('enforce: returns existingLoginMethod guidance when a mailbox-proving login hits an account linked to another provider', async () => {
+    const prevAllowed = process.env.WEB3AUTH_ALLOWED_VERIFIERS;
+    configure({ mode: 'enforce' });
+    process.env.WEB3AUTH_ALLOWED_VERIFIERS = 'web3auth-google-sapphire,web3auth-auth0-apple-sapphire';
+    identityService._internals.resetConfig();
+    try {
+      prisma.user.rows.push({
+        ...victimRow(),
+        id: 'apple-linked-1',
+        email: 'same-user@example.com',
+        referralCode: 'APPLE01',
+        web3authVerifier: 'web3auth-auth0-apple-sapphire',
+        web3authVerifierId: 'apple|sub-123',
+      });
+      const signIn = (verified) => mint(claims({
+        aggregateVerifier: 'web3auth-google-sapphire',
+        verifierId: 'same-user@example.com',
+        email: 'same-user@example.com',
+        email_verified: verified,
+      })).then(idToken => post({ idToken }));
+      for (const verified of [false, undefined]) {
+        const denied = await signIn(verified);
+        assert.equal(denied.status, 409);
+        assert.equal(denied.body.code, 'IDENTITY_CONFLICT');
+        assert.equal(denied.body.existingLoginMethod, undefined);
+        assert.doesNotMatch(denied.body.message, /apple/i);
+        assertNoSession(denied);
+      }
+      const res = await signIn(true);
+      assert.equal(res.status, 409);
+      assert.equal(res.body.code, 'IDENTITY_CONFLICT');
+      assert.equal(res.body.existingLoginMethod, 'apple');
+      assert.equal(
+        res.body.message,
+        'This email is already registered with Apple. Please sign in with Apple instead.'
+      );
+      assertNoSession(res);
+    } finally {
+      process.env.WEB3AUTH_ALLOWED_VERIFIERS = prevAllowed;
+      identityService._internals.resetConfig();
+    }
+  });
 });

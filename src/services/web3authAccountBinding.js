@@ -151,6 +151,45 @@ module.exports = function createAccountBinding({ getConfig, isVerifierAllowed, E
     return Boolean(walletAddress) && isAddress(walletAddress);
   }
 
+  const DEFAULT_CONFLICT_MESSAGE = 'This login cannot be linked to the existing account automatically';
+
+  /**
+   * User-facing description of how an existing account logs in, so a same-mailbox conflict can
+   * guide the owner back to their original sign-in method without exposing internal verifier IDs.
+   */
+  function loginMethodFor(candidate) {
+    if (!candidate) return null;
+    const verifier = String(candidate.web3authVerifier || '').toLowerCase();
+    if (verifier) {
+      if (verifier === EXTERNAL_WALLET_VERIFIER) return { method: 'external_wallet', label: 'your wallet' };
+      if (verifier.includes('google')) return { method: 'google', label: 'Google' };
+      if (verifier.includes('apple')) return { method: 'apple', label: 'Apple' };
+      if (verifier.includes('passwordless')) return { method: 'email', label: 'Email' };
+      if (verifier.includes('twitter') || verifier.includes('x.com')) return { method: 'twitter', label: 'X' };
+      return null;
+    }
+    if (candidate.authType === 'traditional') return { method: 'password', label: 'email and password' };
+    if (candidate.authType === EMAIL_OTP_AUTH_TYPE) return { method: 'email_otp', label: 'email verification code' };
+    return null;
+  }
+
+  /**
+   * Only reveal the existing account's sign-in method when the incoming token comes from an allowed
+   * connection that actually proves ownership of the mailbox (never for an unverified email claim).
+   */
+  function conflictGuidance(cfg, reason, candidate, identity, candidateBy) {
+    if (candidateBy !== 'email' || identity?.emailVerified !== true || !cfg.allowedVerifiers.length) return null;
+    if (reason !== 'candidate_already_linked' && reason !== 'candidate_not_web3auth') return null;
+    if (!identity.email || !sameEmail(identity.email, candidate.email)) return null;
+    if (!isVerifierAllowed(cfg, identity.verifier) || !provesMailbox(identity.verifier)) return null;
+    const info = loginMethodFor(candidate);
+    if (!info) return null;
+    return {
+      existingLoginMethod: info.method,
+      message: `This email is already registered with ${info.label}. Please sign in with ${info.label} instead.`,
+    };
+  }
+
   /** Close a pending record after the account was linked on another route (wallet kept). */
   async function closeRebindRecord(db, userId, identity, address) {
     await db.web3AuthNetworkRebind.updateMany({
@@ -480,16 +519,19 @@ module.exports = function createAccountBinding({ getConfig, isVerifierAllowed, E
       }
 
       if (reason) {
+        const guidance = conflictGuidance(cfg, reason, candidate, identity, candidateBy);
         logger.warn('identity_conflict', {
           reason,
           candidateBy,
           candidateUserId: candidate.id,
           candidateAuthType: candidate.authType,
           verifier: identity.verifier,
+          ...(guidance && { existingLoginMethod: guidance.existingLoginMethod }),
         });
-        throw fail('IDENTITY_CONFLICT', 'This login cannot be linked to the existing account automatically', {
+        throw fail('IDENTITY_CONFLICT', guidance ? guidance.message : DEFAULT_CONFLICT_MESSAGE, {
           reason,
           candidateUserId: candidate.id,
+          ...(guidance && { existingLoginMethod: guidance.existingLoginMethod }),
         });
       }
 

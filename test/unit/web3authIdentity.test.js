@@ -886,6 +886,68 @@ describe('legacy backfill gating', () => {
     ]);
     assert.equal(await conflictReason(resolveUser(identity, { db: linked })), 'candidate_already_linked');
   });
+
+  it('guides the user to their original sign-in method when a mailbox-proving verifier hits a linked account', async () => {
+    process.env.WEB3AUTH_ALLOWED_VERIFIERS = 'web3auth-google-sapphire,web3auth-auth0-apple-sapphire,web3auth-auth0-twitter-sapphire';
+    _internals.resetConfig();
+    try {
+      const appleAccount = mockPrisma([
+        {
+          id: 'u-apple',
+          email: 'alice@example.com',
+          authType: 'web3auth',
+          web3authVerifier: 'web3auth-auth0-apple-sapphire',
+          web3authVerifierId: 'apple|12345',
+        },
+      ]);
+      const googleLogin = {
+        ...IDENTITY,
+        emailVerified: true,
+        verifier: 'web3auth-google-sapphire',
+        verifierId: 'alice@example.com',
+        email: 'alice@example.com',
+      };
+      let err = null;
+      try {
+        await resolveUser(googleLogin, { db: appleAccount });
+      } catch (e) {
+        err = e;
+      }
+      assert.ok(err);
+      assert.equal(err.code, 'IDENTITY_CONFLICT');
+      assert.equal(err.details.reason, 'candidate_already_linked');
+      assert.equal(err.details.existingLoginMethod, 'apple');
+      assert.equal(
+        err.message,
+        'This email is already registered with Apple. Please sign in with Apple instead.'
+      );
+
+      // Non-mailbox-proving verifier (X/Twitter) must NOT reveal the existing login method.
+      const twitterLogin = {
+        ...IDENTITY,
+        emailVerified: true,
+        verifier: 'web3auth-auth0-twitter-sapphire',
+        verifierId: 'twitter|999',
+        email: 'alice@example.com',
+      };
+      let twitterErr = null;
+      try {
+        await resolveUser(twitterLogin, { db: appleAccount });
+      } catch (e) {
+        twitterErr = e;
+      }
+      assert.ok(twitterErr);
+      assert.equal(twitterErr.code, 'IDENTITY_CONFLICT');
+      assert.equal(twitterErr.details.existingLoginMethod, undefined);
+      assert.equal(
+        twitterErr.message,
+        'This login cannot be linked to the existing account automatically'
+      );
+    } finally {
+      process.env.WEB3AUTH_ALLOWED_VERIFIERS = ALLOWED_VERIFIERS.join(',');
+      _internals.resetConfig();
+    }
+  });
 });
 
 describe('email_verified claim', () => {
