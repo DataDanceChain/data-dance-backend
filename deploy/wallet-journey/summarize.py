@@ -84,7 +84,7 @@ RETURN = (
 )
 LOGIN += tuple(('provider_return_' + a, 'provider_return_' + b) for a, b in RETURN)
 EXTRA = {'provider_return_' + s for s in (
-    'wait_offline', 'wait_stalled', 'session_request_unknown', 'ws_resource_unknown', 'sdk_failed', 'connector_failed',
+    'wait_offline', 'wait_stalled', 'frame_displayed', 'session_request_unknown', 'ws_resource_unknown', 'sdk_failed', 'connector_failed',
     'auth_errored', 'auth_restore_failed', 'embed_failed')}
 PLANET = (
     ('open_tap', 'popup_reserved'), ('open_tap', 'ticket_ready'),

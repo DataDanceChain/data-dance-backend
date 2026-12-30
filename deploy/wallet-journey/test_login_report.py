@@ -366,6 +366,29 @@ class NativeLifecycle(unittest.TestCase):
         state.prune(T+1)
         self.assertFalse(state.delivery)
 
+    def test_frame_display_is_optional_private_and_split_by_outcome(self):
+        def flow(n, terminal, *displays, reply=500):
+            stages = [('login_action', 0), ('provider_return_dispatch_sent', 10),
+                      *(('provider_return_frame_displayed', offset) for offset in displays),
+                      (terminal, 550)]
+            if reply is not None:
+                stages.append(('provider_return_callback_received', reply))
+            return record(*(event(n, k, T+ms, release=RELEASE, channel='web3auth_email') for k, ms in stages))
+        lines = [flow(1, 'wallet_ready', 80, 80), flow(2, 'login_failed', 120),
+                 flow(3, 'wallet_ready'), flow(4, 'wallet_ready', 9),
+                 flow(5, 'wallet_ready', 501), flow(6, 'wallet_ready', 50, 80),
+                 flow(7, 'login_timeout', 200, reply=600), flow(8, 'login_failed', 90, reply=None),
+                 flow(9, 'login_timeout', 100)]
+        state, reasons = report.read(lines, T, T+m.WAIT, [RELEASE])
+        public = report.PublicDay(T)
+        row, = report.reduce(state, reasons, T, T+m.WAIT, T+m.WAIT, report.HOUR, (None,)*3, public)['rows']
+        self.assertEqual(row['callbackEvidence']['frameDisplayed'], 5)
+        self.assertEqual(row['phaseMedians']['authReply'], [5, 490])
+        for suffix, before, after in [('', 70, 420), ('Failed', 110, 380), ('TimedOut', 90, 400)]:
+            self.assertEqual(row['phaseMedians']['dispatchToDisplay'+suffix], [1, before])
+            self.assertEqual(row['phaseMedians']['displayToCallback'+suffix], [1, after])
+        self.assertNotIn('display', json.dumps(public.export()).lower())
+
     def test_wait_signals_only_within_dispatch_and_reply(self):
         def sample(n, offset):
             return record(*(event(n,k,T+delta,release=RELEASE) for k,delta in [

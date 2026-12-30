@@ -217,7 +217,7 @@ def collect_session(events, start, end, bucket, filters, counts, spans):
         sample('restore_start', stage)
 
 
-def callback_evidence(events, at, status, stop, counts):
+def callback_evidence(events, at, status, stop, counts, phases):
     # Connector timeout is a recoverable signal. Only a login terminal
     # determines the outcome. Never infer a timeout from a missing callback.
     sent = 'provider_return_dispatch_sent'
@@ -244,6 +244,15 @@ def callback_evidence(events, at, status, stop, counts):
     counts['dispatch'] += 1
     # A correlated device observation, not a root-cause diagnosis.
     until = min(stop, events[reply][0][0]) if reply in events else stop
+    # Private only. Display is optional and is not proof of interaction. An absent
+    # event (including on older releases) cannot establish a hidden frame.
+    display = events.get('provider_return_frame_displayed')
+    if display and not display[2] and events[sent][0][0] <= display[0][0] <= until:
+        counts['frameDisplayed'] += 1
+        if reply in events and events[reply][0][0] <= stop and status in ('success', 'redirectSuccess', 'failed', 'timedOut'):
+            suffix = {'failed': 'Failed', 'timedOut': 'TimedOut'}.get(status, '')
+            phases['dispatchToDisplay' + suffix].append(display[0][0] - events[sent][0][0])
+            phases['displayToCallback' + suffix].append(until - display[0][0])
     for marker, label in (('provider_return_wait_offline', 'offlineSeen'),
                           ('provider_return_wait_stalled', 'longTaskSeen')):
         if marker in events and not events[marker][2] and events[sent][0][0] <= events[marker][0][0] <= until:
@@ -308,7 +317,7 @@ def reduce(state, reasons, start, end, asof, bucket, filters, public=None, split
         groups[key][status] += 1
         measurements = {}
         stop = events[term][0][0] if term else at + m.WAIT
-        paired = platform == 'web' and callback_evidence(events, at, status, stop, callbacks[key])
+        paired = platform == 'web' and callback_evidence(events, at, status, stop, callbacks[key], phases[key])
         if paired and status in ('failed', 'timedOut'):
             ms = events['provider_return_callback_received'][0][0] - events['provider_return_dispatch_sent'][0][0]
             phases[key]['authReplyFailed' if status == 'failed' else 'authReplyTimedOut'].append(ms)
