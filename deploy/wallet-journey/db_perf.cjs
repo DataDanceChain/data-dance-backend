@@ -34,6 +34,17 @@ const activity = `WITH sessions AS (
   count(*) FILTER (WHERE state='active' AND wait_event_type='Lock')::int AS "lockWaits",
   coalesce(floor(max(seconds) FILTER (WHERE state='active')),0)::int AS "oldestSeconds"
   FROM sessions`;
+// Slots belong to the whole cluster, unlike per-database query activity.
+// Include this probe and sessions without visibility. Reserved slots are not
+// deploy headroom even if the probe happens to be a privileged role.
+const capacity = `SELECT current_setting('max_connections')::int AS maximum,
+  current_setting('superuser_reserved_connections')::int +
+    coalesce(current_setting('reserved_connections', true)::int, 0) AS reserved,
+  count(*)::int AS used,
+  count(*) FILTER (WHERE state='idle')::int AS idle,
+  count(*) FILTER (WHERE state='idle' AND xact_start IS NULL
+    AND state_change < statement_timestamp()-interval '24 hours')::int AS "idleDay"
+  FROM pg_stat_activity WHERE backend_type='client backend' OR backend_type IS NULL`;
 const scans = `SELECT seq_scan::text AS "sequentialScans", idx_scan::text AS "indexScans",
   n_live_tup::text AS "estimatedRows" FROM pg_stat_user_tables WHERE relid='"User"'::regclass`;
 
@@ -83,13 +94,19 @@ async function inspect(db) {
       return [key,value];
     }));
     const sessions = counts(pg,['hidden','active','longRunning','lockWaits','oldestSeconds']);
+    const slots = counts((await query(capacity))[0],['maximum','reserved','used','idle','idleDay']);
+    const usable = slots.maximum - slots.reserved;
+    slots.free = Math.max(0, usable - slots.used);
+    if (slots.used * 10 >= usable * 9) critical.push('connection_capacity_critical');
+    else if (slots.used * 10 >= usable * 8) warnings.push('connection_capacity_low');
+    if (slots.idleDay) warnings.push('connections_idle_over_day');
     const cumulative = counts(counters,['sequentialScans','indexScans','estimatedRows']);
     if (sessions.hidden) warnings.push('partial_activity_visibility');
     if (sessions.lockWaits) warnings.push('lock_wait');
     if (sessions.longRunning) warnings.push('active_at_least_5s');
     if (sessions.oldestSeconds >= 30) critical.push('active_at_least_30s');
     return {status:critical.length ? 'critical' : warnings.length ? 'warn' : 'ok',
-      warnings,critical,missing,plans,sessions,cumulative};
+      warnings,critical,missing,plans,sessions,slots,cumulative};
   }, {maxWait:2000, timeout:10000});
 }
 const codes = {ok:0,warn:1,critical:2,error:3};

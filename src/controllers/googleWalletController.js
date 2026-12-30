@@ -1,5 +1,4 @@
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../utils/prisma');
 const { GoogleAuth } = require('google-auth-library');
 require('dotenv').config();
 const { google } = require('googleapis');

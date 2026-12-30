@@ -52,7 +52,11 @@ function replayMigrations() {
   for (const d of dirs) {
     const sql = fs.readFileSync(path.join(dir, d, 'migration.sql'), 'utf8').replace(/--[^\n]*/g, '');
     for (const m of sql.matchAll(/CREATE TABLE(?: IF NOT EXISTS)? "(\w+)" \(([\s\S]*?)\n\);/g)) {
-      for (const c of m[2].matchAll(/^\s*"(\w+)"\s/gm)) table(m[1]).add(c[1]);
+      // PostgreSQL also accepts unquoted column names, folded to lower case.
+      for (const c of m[2].matchAll(/^[ \t]*(?:"(\w+)"|([a-zA-Z_]\w*))[ \t]+/gm)) {
+        if (c[2] && /^(constraint|primary|unique|check|foreign|exclude|like)$/i.test(c[2])) continue;
+        table(m[1]).add(c[1] || c[2].toLowerCase());
+      }
     }
     for (const m of sql.matchAll(/ALTER TABLE(?: IF EXISTS)? "(\w+)"([\s\S]*?);/g)) {
       const t = table(m[1]);

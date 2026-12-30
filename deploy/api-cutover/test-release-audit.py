@@ -14,6 +14,10 @@ class Audit(unittest.TestCase):
             bad[key]=not v[key]
             self.assertTrue(audit['issues']({'services':{'api':bad}},config),key)
         self.assertTrue(audit['issues'](facts,{}))
+    def test_cutover_reserves_standby_and_monitor_slots(self):
+        for used,errors in [(77,0),(78,1),(100,1)]:
+            facts=dict(services={},connections=dict(total=used,capacity=100,reserved=3))
+            self.assertEqual(len(audit['issues'](facts,{})),errors)
     def test_connection_totals(self):
         rows=[dict(ip=ip,n=2,idle=1,capacity=9) for ip in ('a','b',None)]
         s=audit['summarize'](rows,{'a':'serving','b':'standby'})

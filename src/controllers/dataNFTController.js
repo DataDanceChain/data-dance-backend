@@ -1,5 +1,4 @@
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../utils/prisma');
 const { purchasePublishedPack } = require('../services/packPurchase');
 const { filterLicensableRecords, assertPackHasLicensableRecords } = require('../services/dataLicenceConsent');
 const { BUYER_LICENCE_VERSION, BUYER_LICENCE_TERMS, licenceTerms, hasAcceptedBuyerLicence } = require('../constants/buyerLicence');

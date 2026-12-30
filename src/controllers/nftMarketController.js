@@ -1,5 +1,5 @@
-const { Prisma, PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const { Prisma } = require('@prisma/client');
+const prisma = require('../utils/prisma');
 
 const LIST_PAGE_DEFAULT = 24;
 const LIST_PAGE_MAX = 60;

@@ -28,7 +28,7 @@ console.log(JSON.stringify({
 """
 CONNECTIONS = """
 const db=new(require('@prisma/client').PrismaClient)();
-db.$queryRawUnsafe("SELECT host(client_addr) AS ip, count(*)::int AS n, count(*) filter(where state='idle')::int AS idle, current_setting('max_connections')::int AS capacity FROM pg_stat_activity GROUP BY client_addr")
+db.$queryRawUnsafe("SELECT host(client_addr) AS ip, count(*)::int AS n, count(*) filter(where state='idle')::int AS idle, current_setting('max_connections')::int AS capacity, current_setting('superuser_reserved_connections')::int + coalesce(current_setting('reserved_connections', true)::int,0) AS reserved FROM pg_stat_activity WHERE backend_type='client backend' OR backend_type IS NULL GROUP BY client_addr")
 .then(rows=>console.log(JSON.stringify(rows))).catch(()=>process.exitCode=1).finally(()=>db.$disconnect());
 """
 
@@ -50,7 +50,7 @@ def summarize(rows, owners):
         group=owners.get(r['ip'],'other')
         counts[group]+=r['n']
         counts[group+'_idle']+=r['idle']
-    return dict(counts,total=sum(r['n'] for r in rows),capacity=rows[0]['capacity'])
+    return dict(counts,total=sum(r['n'] for r in rows),capacity=rows[0]['capacity'],reserved=rows[0].get('reserved',0))
 
 def audit(config):
     roles=config['roles']
@@ -79,6 +79,12 @@ def issues(facts, config):
     services=facts['services']
     expected=config.get('expected',{})
     errors=[]
+    slots=facts.get('connections')
+    if slots:
+        free=slots['capacity']-slots['reserved']-slots['total']
+        # Allow one warm replacement API (19 observed), plus the monitor.
+        if free < 20:
+            errors.append('insufficient database slots for rolling replacement')
     if set(services)!=set(expected):
         errors.append('unapproved role set')
     for role,v in services.items():

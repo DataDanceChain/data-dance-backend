@@ -1,5 +1,4 @@
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../utils/prisma');
 const { sendPromotionEmail } = require('../utils/email');
 
 // Get DataNFTs by tags

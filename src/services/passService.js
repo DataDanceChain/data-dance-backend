@@ -1,6 +1,5 @@
-const { PrismaClient } = require('@prisma/client');
 const apnsService = require('./apnsService');
-const prisma = new PrismaClient();
+const prisma = require('../utils/prisma');
 
 class PassService {
   constructor() {

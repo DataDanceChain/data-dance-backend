@@ -1,13 +1,12 @@
 const { matchesRevision } = require('../utils/sessionRevision');
 const jwt = require('jsonwebtoken');
-const { PrismaClient } = require('@prisma/client');
 const { createLogger } = require('../utils/logger');
 const {
   classifyAuthError,
   logAuthError,
   sendDatabaseUnavailable,
 } = require('./authErrors');
-const prisma = new PrismaClient();
+const prisma = require('../utils/prisma');
 const logger = createLogger('authMiddleware');
 
 const UNAUTHORIZED_MESSAGE = 'Unauthorized access. Please login again.';

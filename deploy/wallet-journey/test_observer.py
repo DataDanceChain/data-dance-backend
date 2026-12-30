@@ -88,6 +88,27 @@ class Observer(unittest.TestCase):
         self.assertIn('alpha_stale',later['warnings'])
         self.assertNotIn('wallet_explorer_diverged',later['warnings'])
 
+    @patch.object(chain, 'bridge', return_value='unverified')
+    @patch.object(chain, 'head', return_value=dict(height=20271877, timestamp=T//1000, chainId=44508))
+    @patch.object(chain, 'block')
+    def test_history_is_independent_of_moving_head(self, block, *_):
+        hashes = {v:k for k,v in chain.HISTORIES.items()}
+        def answer(name, height):
+            h = int(height,16)
+            if h == chain.SPLIT_HEIGHT and name == 'testnet':
+                raise ValueError('unavailable')
+            return h, 0, hashes['explorer' if name == 'explorer' else 'alpha']
+        block.side_effect = answer
+        report = chain.probe('alpha', T//1000)
+        self.assertIn('wallet_explorer_history_split', report['warnings'])
+        self.assertIn('testnet_history_unavailable', report['warnings'])
+        self.assertEqual(report['histories'],dict(alpha='alpha',explorer='explorer'))
+        block.side_effect = lambda name,h: (int(h,16),0,hashes['explorer'])
+        moved = chain.probe('alpha', T//1000)
+        self.assertIn('alpha_history_changed', moved['warnings'])
+        self.assertNotIn('wallet_explorer_history_split', moved['warnings'])
+        self.assertNotIn('0x', str(moved))
+
     @patch.object(chain, 'bridge', side_effect=TimeoutError('secret'))
     @patch.object(chain, 'rpc', side_effect=ValueError('secret'))
     def test_no_false_success_or_leak_on_partial_failures(self, *_):

@@ -1,10 +1,9 @@
 const crypto = require('crypto');
-const { PrismaClient } = require('@prisma/client');
 // Called through the module object, not destructured, so tests can stand in for the chain layer.
 const web3Utils = require('../utils/web3Utils');
 const { isActivityNftEnabled } = require('../constants/activityNftFeature');
 const { createLogger } = require('../utils/logger');
-const prisma = new PrismaClient();
+const prisma = require('../utils/prisma');
 const logger = createLogger('activityController');
 
 /**

@@ -21,6 +21,8 @@ function fake(options={}) {
             return explain(options.seq && sql.includes('ILIKE') ? seq : indexed);
           }
           if (sql.includes('pg_index')) return expected.slice(options.missing ? 1 : 0).map(name=>({name}));
+          if (sql.includes('max_connections')) return [{maximum:100,reserved:3,used:42,idle:40,
+            idleDay:0,...options.slots}];
           if (sql.includes('pg_stat_activity')) return [{active:0,hidden:0,lockWaits:0,
             longRunning:0,oldestSeconds:0,query:'secret',...options.activity}];
           if (sql.includes('pg_stat_user_tables')) return [{sequentialScans:'9007199254740993',
@@ -72,4 +74,16 @@ test('stdin starts monitor, redacts errors, exits 3 with one JSON line',()=>{
   assert.equal(child.stdout.trim().split('\n').length,1);
   assert.equal(JSON.parse(child.stdout).status,'error');
   assert.doesNotMatch(child.stdout,/sensitive/);
+});
+
+test('reserve capacity across all databases even with no active query',async()=>{
+  for (const [used,status] of [[77,'ok'],[78,'warn'],[87,'warn'],[88,'critical'],[100,'critical']]) {
+    const db=fake({slots:{used}});
+    const result=await inspect(db);
+    assert.equal(result.status,status);
+    assert.equal(result.slots.free, Math.max(0,97-used));
+    assert.doesNotMatch(db.statements.find(q=>q.includes('max_connections')), /current_database/);
+  }
+  const stale=await inspect(fake({slots:{idleDay:16}}));
+  assert.deepEqual(stale.warnings,['connections_idle_over_day']);
 });

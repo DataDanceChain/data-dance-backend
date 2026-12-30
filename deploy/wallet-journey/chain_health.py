@@ -12,6 +12,13 @@ STATE = Path('/run/ddc-chain-observer/current.json')
 NODES = {'explorer': 'explorer', 'alpha': 'dev-exp-alpha', 'testnet': 'testnet'}
 CHAIN_ID = 44508
 DEPTH = 64
+# Observed on 2026-12-30. Both children reference the same parent at
+# 10390704. Neither history is designated canonical by this observer.
+SPLIT_HEIGHT = 10390705
+HISTORIES = {
+    '0xbd097a248799bdb0d3572caa318705f9bfa140555689d9146070b6c6ba84dbd7': 'explorer',
+    '0x516a49fe133bce9da1078b534ded6167be2ca23df8193d7a049ad072d2b49ac7': 'alpha',
+}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -116,11 +123,32 @@ def probe(wallet, now, previous=None):
                 for name in ('explorer', 'testnet'):
                     if wallet in hashes and name in hashes:
                         matches[name] = hashes[name] == hashes[wallet]
+        # Keep a stable landmark as well as the moving checkpoint. A DNS
+        # change that moves both endpoints cannot silently erase the evidence.
+        histories = {}
+        jobs = {n: pool.submit(block, n, hex(SPLIT_HEIGHT)) for n in nodes
+                if nodes[n]['height'] >= SPLIT_HEIGHT}
+        for name, job in jobs.items():
+            try:
+                height, _, digest = job.result()
+                if height != SPLIT_HEIGHT:
+                    raise ValueError('wrong block')
+                history = HISTORIES.get(digest, 'unknown')
+                histories[name] = history
+                expected = 'explorer' if name == 'explorer' else 'alpha'
+                if history != expected:
+                    warnings.append(name + '_history_changed')
+            except Exception:
+                warnings.append(name + '_history_unavailable')
+        if (wallet in histories and 'explorer' in histories and
+                {histories[wallet], histories['explorer']} == {'alpha', 'explorer'}):
+            warnings.append('wallet_explorer_history_split')
         if matches.get('explorer') is False:
             warnings.append('wallet_explorer_diverged')
         if matches.get('testnet'):
             warnings.append('wallet_matches_testnet')
     return dict(at=now, wallet=wallet, nodes=nodes, checkpoint=checkpoint,
+                historyHeight=SPLIT_HEIGHT, histories=histories,
                 walletMatches=matches, bridge=status, warnings=sorted(warnings))
 
 
