@@ -1,4 +1,5 @@
 const prisma = require('../utils/prisma');
+const { listDataNFTs } = require('../services/dataNFTList');
 const { purchasePublishedPack } = require('../services/packPurchase');
 const { filterLicensableRecords, assertPackHasLicensableRecords } = require('../services/dataLicenceConsent');
 const { BUYER_LICENCE_VERSION, BUYER_LICENCE_TERMS, licenceTerms, hasAcceptedBuyerLicence } = require('../constants/buyerLicence');
@@ -116,8 +117,6 @@ const mergeSnapshots = async (req, res) => {
 const getDataNFTs = async (req, res) => {
   try {
     const { page = 1, limit = 10, search, minPrice, maxPrice, tags, allMine } = req.query;
-    const skip = (page - 1) * limit;
-
     const where = {};
 
     if (allMine === 'true') {
@@ -132,9 +131,6 @@ const getDataNFTs = async (req, res) => {
         { description: { contains: search, mode: 'insensitive' } }
       ];
     }
-
-    console.log('allMine:', allMine, 'req.user.id:', req.user.id);
-    console.log('where:', where);
 
     if (minPrice) {
       where.price = { gte: parseFloat(minPrice) };
@@ -152,67 +148,15 @@ const getDataNFTs = async (req, res) => {
       };
     }
 
-    const [dataNFTs, total] = await Promise.all([
-      prisma.dataNFT.findMany({
-        where,
-        skip: parseInt(limit) * (parseInt(page) - 1),
-        take: parseInt(limit),
-        include: {
-          merchant: {
-            select: {
-              id: true,
-              name: true,
-              avatar: true
-            }
-          },
-          snapshots: {
-            include: {
-              activity: true
-            }
-          },
-          tags: true
-        },
-        orderBy: { createdAt: 'desc' }
-      }),
-      prisma.dataNFT.count({ where })
-    ]);
-
-    let listed = dataNFTs;
-    if (allMine !== 'true') {
-      const retireIds = [];
-      for (const nft of dataNFTs) {
-        const check = await assertPackHasLicensableRecords(nft);
-        if (!check.ok) retireIds.push(nft.id);
-      }
-      if (retireIds.length) {
-        await prisma.dataNFT.updateMany({
-          where: { id: { in: retireIds }, isPublished: true },
-          data: { isPublished: false },
-        });
-        listed = dataNFTs.filter((nft) => !retireIds.includes(nft.id));
-      }
-    }
-
-    // 为每个 DataNFT 计算 size 字段
-    const dataWithSize = listed.map(nft => {
-      let size = 0;
-      
-      if (nft.dataSource === 'upload' && nft.dataRecords) {
-        // 直接上传的数据包：从 dataRecords 计算
-        size = nft.dataRecords.recordCount || 0;
-      } else {
-        // 活动数据：从 snapshots.claims 计算
-        const allClaims = nft.snapshots.flatMap(s => s.claims || []);
-        // 获取所有不重复的 userId
-        const uniqueUserIds = [...new Set(allClaims.map(c => c.userId).filter(Boolean))];
-        size = uniqueUserIds.length;
-      }
-      
-      return { ...withoutRecords(nft), size };
+    const { data, total } = await listDataNFTs({
+      where,
+      skip: parseInt(limit) * (parseInt(page) - 1),
+      take: parseInt(limit),
+      allMine: allMine === 'true',
     });
 
     res.json({
-      data: dataWithSize,
+      data,
       pagination: {
         total,
         page: parseInt(page),
