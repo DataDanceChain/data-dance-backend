@@ -370,9 +370,11 @@ node scripts/web3authJwksThumbprints.js
 
 ## 📚 文档
 
+Historical API, reward and data pack reports are indexed under DataDance → Archive → Backend history in the team Drive. Use current routes and tests for implementation.
+
 - [API接口文档](api-doc.md) - 完整的API参考
 - [Connect AI / MCP](docs/LIFE_CONTEXT_MCP.md) - Life Capsule 工具、OAuth 2.1 + PKCE、ChatGPT / Claude 接入
 
-## �� 许可证
+## 许可证
 
 MIT License

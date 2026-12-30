@@ -303,7 +303,7 @@ docker-compose up -d ddc-backend-db
 ## 📚 相关文档
 
 - [数据包架构文档](../docs/DATA_PACK_ARCHITECTURE.md)
-- [DataNFT API 文档](../docs/API_DATANFT.md)
+- [DataNFT routes](../src/routes/dataNFTRoutes.js)
 - [Prisma Schema](../prisma/schema.prisma)
 
 ---

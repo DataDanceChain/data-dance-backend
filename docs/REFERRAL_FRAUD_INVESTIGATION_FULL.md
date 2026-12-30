@@ -6,13 +6,15 @@
 
 ---
 
-## Deliverables (open in Excel / Sheets)
+## Historical export names
+
+These local CSV outputs are excluded from the checkout. Keep individual records restricted. See the [audit procedure](REFERRAL_FRAUD_AUDIT.md) for context.
 
 | File | Contents |
 |------|----------|
-| [`scripts/output/form-redemptions-full-profile.csv`](../scripts/output/form-redemptions-full-profile.csv) | **74 rows — one line per form submission** with **registered_at**, points breakdown, inviter, recommendation |
-| [`scripts/output/form-redemptions-verified.csv`](../scripts/output/form-redemptions-verified.csv) | Risk flags, dup form, already redeemed |
-| [`scripts/output/redeemer-invitee-activity.csv`](../scripts/output/redeemer-invitee-activity.csv) | **431 invitees** — reg time, check-in, hub visit, task pts, uploads |
+| `scripts/output/form-redemptions-full-profile.csv` | **74 rows — one line per form submission** with **registered_at**, points breakdown, inviter, recommendation |
+| `scripts/output/form-redemptions-verified.csv` | Risk flags, dup form, already redeemed |
+| `scripts/output/redeemer-invitee-activity.csv` | **431 invitees** — reg time, check-in, hub visit, task pts, uploads |
 | [`docs/REFERRAL_FRAUD_AUDIT.md`](REFERRAL_FRAUD_AUDIT.md) | Process timeline + operational recommendations |
 
 ---
@@ -90,7 +92,7 @@ Among **their 431 invitees**, **430/431** have `registered_at === referred_at` (
 
 ## 3. Per-account full profile
 
-**Every row 13–86** is in [`form-redemptions-full-profile.csv`](../scripts/output/form-redemptions-full-profile.csv) with columns:
+**Every row 13–86** is in `form-redemptions-full-profile.csv` with columns:
 
 `row`, `form_submit_at`, `email`, `reward`, `points_requested`, `balance`, **`registered_at`**, `days_reg_to_form`, `invited_by`, `direct_invites`, `uploads`, `referral_direct_pts`, `task_claim_pts`, `crawler_pts`, `already_redeemed_db`, `earned_total`, `wallet_db`, `risk`, `dup_form`, **`recommendation`**, `flags`
 
@@ -125,7 +127,7 @@ Registration timestamp: re-query when SSH is available (not in cached JSON).
 
 ## 5. Invitee layer (431 people under 7 redeemers)
 
-From [`redeemer-invitee-activity.csv`](../scripts/output/redeemer-invitee-activity.csv):
+From `redeemer-invitee-activity.csv`:
 
 | Metric | Value |
 |--------|-------|
