@@ -5,6 +5,7 @@ const { v4: uuidv4 } = require('uuid');
 const { PKPass } = require('passkit-generator');
 const crypto = require('crypto');
 const sharp = require('sharp');
+const { firstStripImages, writePassStrips } = require('../services/passStripImages');
 const axios = require('axios');
 const os = require('os');
 const googleWalletController = require('./googleWalletController');
@@ -55,30 +56,12 @@ async function generateStripImage(nftImages, outputPath) {
     await fs.mkdir(outputDir, { recursive: true });
 
     console.log('开始生成 strip 图片，NFT图片数量:', nftImages.length);
-    console.log('NFT图片URLs:', nftImages);
+    const imagesToProcess = await firstStripImages(nftImages, async file => {
+      await fs.stat(file);
+      return file;
+    });
+    if (!imagesToProcess.length) return false;
 
-    // 验证所有图片文件是否存在
-    const validImages = [];
-    for (const url of nftImages) {
-      try {
-        const stats = await fs.stat(url);
-        console.log(`图片文件 ${url} 存在，大小: ${stats.size} 字节`);
-        validImages.push(url);
-      } catch (error) {
-        console.error(`图片文件 ${url} 不存在或无法访问:`, error.message);
-        // 继续处理其他图片
-      }
-    }
-
-    if (validImages.length === 0) {
-      console.log('没有有效的图片可处理');
-      return false;
-    }
-
-    // 只处理最新的3个NFT图片
-    const imagesToProcess = validImages.slice(0, Math.min(3, validImages.length));
-    
-    // 读取和处理所有NFT图片
     const processedImages = [];
     for (let i = 0; i < imagesToProcess.length; i++) {
       const url = imagesToProcess[i];
@@ -159,27 +142,15 @@ async function generateStripImage(nftImages, outputPath) {
       .toFile(outputPath);
     console.log('strip 图片生成完成:', outputPath);
 
-    // 生成2x和3x版本
-    console.log('生成2x和3x版本...');
-    try {
-      await Promise.all([
-        sharp(outputPath)
-          .resize(width * 2, height * 2, { 
-            kernel: sharp.kernel.lanczos3,
-            fit: 'fill'
-          })
-          .toFile(outputPath.replace('.png', '@2x.png')),
-        sharp(outputPath)
-          .resize(width * 3, height * 3, {
-            kernel: sharp.kernel.lanczos3,
-            fit: 'fill'
-          })
-          .toFile(outputPath.replace('.png', '@3x.png'))
-      ]);
-      console.log('2x和3x版本生成完成');
-    } catch (error) {
-      console.error('生成2x和3x版本时出错:', error);
-      // 继续执行，因为基础版本已经生成
+    // Resize one preview at a time. A failed scale must not suppress the other.
+    for (const scale of [2, 3]) {
+      try {
+        await sharp(outputPath)
+          .resize(width * scale, height * scale, { kernel: sharp.kernel.lanczos3, fit: 'fill' })
+          .toFile(outputPath.replace('.png', `@${scale}x.png`));
+      } catch (error) {
+        console.error('生成 strip 预览时出错:', error);
+      }
     }
 
     // 验证文件
@@ -534,7 +505,7 @@ exports.generatePass = async (req, res) => {
     // 处理创建者头像
     const creatorAvatarPath = path.join(__dirname, '../../public', actualCreatorLogo);
     console.log('使用创建者头像路径:', creatorAvatarPath);
-    const avatarBuffer = await fs.readFile(creatorAvatarPath);
+    const avatarBuffer = creatorAvatarPath === creatorLogoPath ? logoBuffer : await fs.readFile(creatorAvatarPath);
 
     // 生成圆形裁剪的 icon
     const iconSizes = {
@@ -596,94 +567,7 @@ exports.generatePass = async (req, res) => {
       await fs.writeFile(path.join(tempDir, filename), logoBuffer);
     }
 
-    // 生成 strip 图片（拼接 NFT 图片）
-    const stripSizes = {
-      'strip.png': { width: 624, height: 250 },
-      'strip@2x.png': { width: 1248, height: 500 },
-      'strip@3x.png': { width: 1872, height: 750 }
-    };
-
-    // 获取 NFT 图片路径
-    const nftImages = nftsWithImages.map(nft => path.join(__dirname, '../../public', nft.image));
-    console.log('NFT 图片路径:', nftImages);
-
-    for (const [filename, dimensions] of Object.entries(stripSizes)) {
-      console.log(`处理 ${filename}, 尺寸: ${dimensions.width}x${dimensions.height}`);
-      
-      // 验证和处理 NFT 图片
-      const validImages = [];
-      for (const imagePath of nftImages) {
-        try {
-          const imageBuffer = await fs.readFile(imagePath);
-          validImages.push(imageBuffer);
-        } catch (error) {
-          console.error(`无法读取 NFT 图片: ${imagePath}`, error);
-        }
-      }
-
-      // 限制最多处理3张图片
-      const imagesToProcess = validImages.slice(0, Math.min(3, validImages.length));
-      
-      if (imagesToProcess.length === 0) {
-        console.log('没有有效的 NFT 图片，创建空的 strip');
-        // 创建空的透明背景
-        const emptyStrip = await sharp({
-          create: {
-            width: dimensions.width,
-            height: dimensions.height,
-            channels: 4,
-            background: { r: 0, g: 0, b: 0, alpha: 0 }
-          }
-        })
-        .png()
-        .toBuffer();
-        
-        await fs.writeFile(path.join(tempDir, filename), emptyStrip);
-        continue;
-      }
-
-      // 处理每张 NFT 图片
-      const processedImages = [];
-      for (let i = 0; i < imagesToProcess.length; i++) {
-        const imageBuffer = imagesToProcess[i];
-        let width = dimensions.width;
-        
-        // 根据图片数量调整宽度
-        if (imagesToProcess.length === 2) {
-          width = dimensions.width / 2;
-        } else if (imagesToProcess.length === 3) {
-          width = dimensions.width / 3;
-        }
-
-        const resizedImage = await sharp(imageBuffer)
-          .resize(width, dimensions.height, {
-            fit: 'cover',
-            position: 'center'
-          })
-          .toBuffer();
-        
-        processedImages.push({
-          input: resizedImage,
-          left: i * width,
-          top: 0
-        });
-      }
-
-      // 创建最终的 strip 图片
-      const stripBuffer = await sharp({
-        create: {
-          width: dimensions.width,
-          height: dimensions.height,
-          channels: 4,
-          background: { r: 0, g: 0, b: 0, alpha: 0 }
-        }
-      })
-      .composite(processedImages)
-      .png()
-      .toBuffer();
-
-      await fs.writeFile(path.join(tempDir, filename), stripBuffer);
-    }
+    await writePassStrips(stripNftImages, tempDir);
 
     // 创建 PKPass 实例
     const pkPass = await PKPass.from({
