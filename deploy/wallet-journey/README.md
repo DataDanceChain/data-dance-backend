@@ -340,7 +340,7 @@ into the public experience feed. The signal labels describe observations, not ca
 | Field | What to inspect |
 | --- | --- |
 | guard.currentChecks | Counts and denominators for active 6h and 24h checks. Platform-wide explicitFailures includes builds with unknown versions or channels. |
-| guard.lcp24h | Foreground document samples by platform, including unsupported and unobserved counts. P75 needs 20 valid values. A full, non-overflowing window above 2500 ms raises a warning. |
+| guard.lcp24h | Foreground document samples by platform, including unsupported and unobserved counts. P75 needs 20 valid values. A full, non-overflowing window above 2500 ms raises a warning. Check overflow and partial windows first. For complete windows, distinguish absent Web events (lcp_missing) from too few valid samples (lcp_insufficient). Neither establishes latency. |
 | guard.chain | Configured Wallet node, node heights and times, common checkpoint, hash agreement, bridge landing status and warnings. |
 
 Native reports already include SDK start, browser launch, callback, foreground, restart,

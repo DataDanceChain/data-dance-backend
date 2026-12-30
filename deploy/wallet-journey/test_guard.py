@@ -12,7 +12,20 @@ class Guard(unittest.TestCase):
         self.assertNotIn('secret',str(sample))
     def test_missing(self):
         self.assertEqual(guard.signals(dict(database={'status':'error'},login=None,api=None)),
-                         ['api_unavailable','database_unavailable','login_unavailable'])
+                         ['api_unavailable','database_unavailable','login_unavailable','web/24h/lcp_missing'])
+
+    def test_lcp_coverage_is_separate_from_latency(self):
+        snapshot = dict(database={'status':'ok'}, api=guard.api_summary([],0), login={'alerts':[]})
+        for pages, expected in [
+            ({'platforms':{}}, ['web/24h/lcp_missing']),
+            ({'platforms':{'web':{'n':19,'p75Ms':None}}}, ['web/24h/lcp_insufficient']),
+            ({'platforms':{'web':{'n':20,'p75Ms':2500}}}, []),
+            ({'partial':True}, ['lcp_partial_window']),
+            ({'overflow':True,'partial':True}, ['lcp_overflow']),
+        ]:
+            with self.subTest(pages=pages):
+                self.assertEqual(guard.signals(dict(snapshot,lcp24h=pages)), expected)
+
     def test_unauthorized_worker(self):
         with self.assertRaises(ValueError): guard.collect('other',0)
     @patch.object(ops_report,'GUARD')
@@ -59,5 +72,6 @@ class CurrentChecks(unittest.TestCase):
         self.assertFalse(guard.stale_actions(state,now))
         self.assertTrue(guard.stale_actions(state,now+1))
         snap = dict(database={'status':'ok'},api=guard.api_summary([],0),
+                    lcp24h={'platforms':{'web':{'n':20,'p75Ms':1000}}},
                     login=dict(alerts=[], staleActions=True,currentChecks={'slow':{}}))
         self.assertEqual(guard.signals(snap),['login_actions_stale_or_quiet','slow'])

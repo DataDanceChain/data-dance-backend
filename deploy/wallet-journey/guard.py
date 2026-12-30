@@ -177,7 +177,14 @@ def signals(snapshot):
     pages = snapshot.get('lcp24h', {})
     if pages.get('overflow'):
         warnings.append('lcp_overflow')
-    elif not pages.get('partial'):
+    elif pages.get('partial'):
+        warnings.append('lcp_partial_window')
+    else:
+        web = pages.get('platforms', {}).get('web')
+        if not web:
+            warnings.append('web/24h/lcp_missing')
+        elif web.get('p75Ms') is None:
+            warnings.append('web/24h/lcp_insufficient')
         for platform, values in pages.get('platforms', {}).items():
             if (values.get('p75Ms') or 0) > 2500:
                 warnings.append(platform + '/24h/slow_lcp_p75')
