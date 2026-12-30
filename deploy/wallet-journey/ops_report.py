@@ -2,6 +2,7 @@
 import base64
 import http.client
 import json
+import os
 import re
 import socket
 import socketserver
@@ -14,7 +15,8 @@ ROUTE = '/api/ops/wallet-login-report'
 
 
 GUARD = Path('/run/ddc-login-guard/current.json')
-CHAIN = Path('/run/ddc-chain-observer/current.json')
+CHAIN_ENABLED = os.environ.get('DDC_CHAIN_REPORT') == '1'
+CHAIN = Path('/run/ddc-chain-report/current.json' if CHAIN_ENABLED else '/run/ddc-chain-observer/current.json')
 
 
 def chain_summary():
@@ -48,7 +50,7 @@ def chain_summary():
                     checkpoint=record['checkpoint'], walletMatches=record['walletMatches'],
                     bridge=record['bridge'], warnings=warnings)
     except FileNotFoundError:
-        return None  # Optional on deployments without the chain timer.
+        return {'warnings':['unavailable']} if CHAIN_ENABLED else None
     except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
         return {'warnings':['unavailable']}
 

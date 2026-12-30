@@ -128,6 +128,14 @@ class Observer(unittest.TestCase):
         chain_file.read_bytes.return_value = b'{}'
         self.assertIn('chain/unavailable',ops_report.guard_summary()['warnings'])
 
+    @patch.object(ops_report, 'CHAIN')
+    def test_missing_enabled_chain_report_is_visible(self, path):
+        path.stat.side_effect = FileNotFoundError()
+        with patch.object(ops_report, 'CHAIN_ENABLED', True):
+            self.assertEqual(ops_report.chain_summary(), {'warnings':['unavailable']})
+        with patch.object(ops_report, 'CHAIN_ENABLED', False):
+            self.assertIsNone(ops_report.chain_summary())
+
     def test_document_budget_and_insufficient_coverage(self):
         pages = Pages()
         with patch.object(m, 'MAX_FLOWS', 1):

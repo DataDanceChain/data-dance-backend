@@ -378,13 +378,17 @@ Compare the authenticated report's nativeEvidence and deliveryRows before changi
    and timer in /etc/systemd/system. Set DDC_WALLET_NODE in /etc/ddc-chain-observer.env
    to the deployed Wallet RPC label (alpha, explorer, or testnet). Confirm this with
    each client release. This is configuration, not automatic detection of a user's RPC.
-   Run a read-only check first, then enable the timer on the monitoring host.
+   Run a read-only check first. Install ddc-ops-report-chain.conf as
+   /etc/systemd/system/ddc-ops-report.service.d/chain.conf only on the monitoring host.
+   The drop-in orders the reader after the first probe and exposes just the snapshot
+   directory read-only in the reader mount namespace. Keep /run/private restricted.
 
    ~~~sh
    python3 -IB /opt/ddc/wallet-journey/chain_health.py --wallet alpha
    systemctl daemon-reload
    systemctl enable --now ddc-chain-observer.timer
    systemctl start ddc-chain-observer.service
+   systemctl try-restart ddc-ops-report.service
    ~~~
 
    Check guard.chain after the first run and alert on a missing snapshot if enabled.
@@ -396,5 +400,5 @@ Compare the authenticated report's nativeEvidence and deliveryRows before changi
    settlement separately before moving funds. No result switches an RPC or sends a transaction.
 
 To roll back, disable the client call before reverting the collector. Disable the chain
-timer, remove its snapshot, and restore the previous guard and report reader together.
+timer, remove the chain.conf drop-in, reload systemd and restore the previous guard and report reader together.
 Keep the login, SSO and account services running throughout.
