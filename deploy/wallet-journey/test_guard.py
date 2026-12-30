@@ -75,3 +75,29 @@ class CurrentChecks(unittest.TestCase):
                     lcp24h={'platforms':{'web':{'n':20,'p75Ms':1000}}},
                     login=dict(alerts=[], staleActions=True,currentChecks={'slow':{}}))
         self.assertEqual(guard.signals(snap),['login_actions_stale_or_quiet','slow'])
+
+
+class ContainerChecks(unittest.TestCase):
+    @patch.object(guard.subprocess, 'check_output')
+    def test_recovered_container_and_replacement(self, inspect):
+        inspect.return_value = '2026-12-30T08:49:51.805081293Z true 5 false'
+        now = guard.api_container('ddc-pool-145e40a-api')
+        self.assertNotIn('.Config', str(inspect.call_args))
+        self.assertEqual(guard.lifecycle_warnings(now, None), ['api_container_restarted'])
+        self.assertEqual(guard.lifecycle_warnings(now, now), [])
+        old = dict(now, created='earlier', restarts=8)
+        self.assertEqual(guard.lifecycle_warnings(now, old), ['api_container_restarted'])
+        self.assertEqual(guard.lifecycle_warnings(dict(now, restarts=6), now), ['api_container_restarted'])
+        self.assertEqual(guard.lifecycle_warnings(dict(now, running=False, oom=True), now),
+                         ['api_container_stopped','api_container_oom'])
+
+    @patch.object(guard.subprocess, 'check_output')
+    def test_missing_is_not_healthy(self, inspect):
+        with self.assertRaises(ValueError):
+            guard.api_container('--help')
+        inspect.assert_not_called()
+        inspect.return_value = 'invalid'
+        self.assertIsNone(guard.api_container('ddc-pool-145e40a-api'))
+        inspect.side_effect = guard.subprocess.TimeoutExpired('docker', 4)
+        self.assertIsNone(guard.api_container('ddc-pool-145e40a-api'))
+        self.assertEqual(guard.lifecycle_warnings(None, None), ['api_container_unavailable'])

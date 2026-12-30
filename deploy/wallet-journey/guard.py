@@ -168,6 +168,38 @@ def collect(worker, now):
     return dict(at=m.date(now), **result)
 
 
+def api_container(name):
+    """Read only lifecycle counters. A restarted container can already report OOMKilled=false."""
+    if not re.fullmatch(r'ddc-(?:pool|session)-[0-9a-f]{7,40}-api', name):
+        raise ValueError('unexpected API worker')
+    try:
+        raw = subprocess.check_output([
+            'docker', 'container', 'inspect', '--format',
+            '{{.Created}} {{.State.Running}} {{.RestartCount}} {{.State.OOMKilled}}', name
+        ], text=True, stderr=subprocess.DEVNULL, timeout=4)
+        created, running, restarts, oom = raw.split()
+        if (not re.fullmatch(r'[0-9T:.+-]+Z?', created) or not restarts.isdecimal()
+                or running not in ('true','false') or oom not in ('true','false')):
+            return None
+        return dict(created=created, running=running=='true', restarts=int(restarts), oom=oom=='true')
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def lifecycle_warnings(current, previous):
+    if current is None:
+        return ['api_container_unavailable']
+    warnings = []
+    if not current['running']:
+        warnings.append('api_container_stopped')
+    if current['oom']:
+        warnings.append('api_container_oom')
+    baseline = previous if previous and previous.get('created') == current['created'] else {}
+    if current['restarts'] > baseline.get('restarts', 0):
+        warnings.append('api_container_restarted')
+    return warnings
+
+
 def signals(snapshot):
     db,api,login = (snapshot[k] for k in ('database','api','login'))
     warnings = db.get('warnings',[]) + db.get('critical',[])
@@ -200,11 +232,17 @@ def signals(snapshot):
 
 
 def main():
+    if len(sys.argv) not in (2, 3):
+        sys.exit('usage: guard.py LOGIN_WORKER [API_WORKER]')
     now = int(time.time()//900)*900000
     snap = collect(sys.argv[1], now)
     snap['warnings'] = signals(snap)
     target = STATE/'current.json'
     prev = json.loads(target.read_text()) if target.exists() else {}
+    if len(sys.argv) == 3:
+        current = api_container(sys.argv[2])
+        snap['apiContainer'] = current
+        snap['warnings'] = sorted(snap['warnings'] + lifecycle_warnings(current, prev.get('apiContainer')))
     tmp = STATE/'next.json'
     tmp.write_text(json.dumps(snap))
     tmp.chmod(0o640)
